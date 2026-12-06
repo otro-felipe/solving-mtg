@@ -239,6 +239,27 @@ class LeagueReviewTest(TestCase):
         with self.assertRaisesRegex(ValueError, 'confirmed harmful'):
             league_review.parse_review(json.dumps(payload), 'burn', 1, sample, opponent='uw')
 
+    def test_sol_ac_ar_04_confirmed_payment_can_anchor_on_an_intermediate_mode(self):
+        sample = {'matches': []}
+        signal = {'signal_id': 'signal-payment', 'witness': {
+            'game_id': 'g1', 'match_id': 'm1', 'decision_id': 14, 'episode_decision_ids': [11, 12, 14]}}
+        finding = {'game_id': 'g1', 'match_id': 'm1', 'decision_id': 13,
+                   'episode_decision_ids': [11, 12, 13, 14], 'severity': 'mistake', 'layer': 'fallback',
+                   'observed': 'A colored mode leaves the other color unpaid.',
+                   'alternative': 'Select the other color.', 'reason': 'Both modes were offered.'}
+        review = {'schema_version': 2, 'bot_id': 'burn', 'round': 1, 'opponent_id': 'uw',
+                  'reviewed_matches': [], 'reviewed_games': [], 'supplemental_games': ['g1'],
+                  'proposals': [], 'tool_feedback': [], 'findings': [finding],
+                  'signal_reviews': [{'signal_id': 'signal-payment', 'verdict': 'finding',
+                                      'reason': 'The recorded payment canceled.'}]}
+        parsed = league_review.parse_review(json.dumps(review), 'burn', 1, sample,
+                                          opponent='uw', signals=[signal], require_lifecycle=True)
+        self.assertEqual(parsed['findings'][0]['decision_id'], 13)
+        finding['episode_decision_ids'] = [11, 12, 13]
+        with self.assertRaisesRegex(ValueError, 'without a finding in that episode'):
+            league_review.parse_review(json.dumps(review), 'burn', 1, sample,
+                                       opponent='uw', signals=[signal], require_lifecycle=True)
+
     def test_SOL_AC_AR_04_tracks_assigned_signals_and_collects_current_tool_feedback(self):
         sample = {'matches': []}
         signal = {'signal_id': 'f-payment', 'witness': {

@@ -305,8 +305,9 @@ def _validate_action_review(review, signals):
     for signal_id, verdict in reviewed_signals.items():
         witness = witnesses[signal_id]
         if verdict == 'finding' and not any(
-                game_id == witness['game_id'] and decision_id in witness['episode_decision_ids']
-                for game_id, decision_id in anchors):
+                finding['game_id'] == witness['game_id']
+                and set(witness['episode_decision_ids']) <= set(finding['episode_decision_ids'])
+                for finding in review['findings']):
             raise ValueError('Judge confirmed a signal without a finding in that episode')
     review['signal_witnesses'] = [
         {key: witness[key] for key in ('game_id', 'match_id', 'decision_id')} for witness in witnesses.values()]
