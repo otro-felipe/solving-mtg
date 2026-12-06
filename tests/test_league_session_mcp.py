@@ -32,11 +32,13 @@ class LeagueSessionMcpTest(TestCase):
         (self.run / 'round-1.json').write_text(json.dumps(archive))
         (self.run / 'round-2.json').write_text(json.dumps({**archive, 'round': 2, 'status': 'draft'}))
 
-    def connection(self, messages, round_number=1, reporter='judge:burn', opponent=None):
+    def connection(self, messages, round_number=1, reporter='judge:burn', opponent=None, feedback_only=False):
         command = [sys.executable, '-m', 'solving_mtg.league_session_mcp', '--run', str(self.run),
                    '--bot', 'burn', '--round', str(round_number), '--reporter', reporter]
         if opponent is not None:
             command.extend(['--opponent', opponent])
+        if feedback_only:
+            command.append('--feedback-only')
         requests = [{'method': 'initialize'}, *messages]
         data = '\n'.join(json.dumps({'id': index, 'jsonrpc': '2.0', **request})
                          for index, request in enumerate(requests)) + '\n'
@@ -367,7 +369,56 @@ class LeagueSessionMcpTest(TestCase):
         self.assertEqual(entry['evidence']['tool_name'], 'read_game')
         self.assertNotIn('call_id', entry['evidence'])
 
-    def test_cannot_connect_to_a_draft_and_author_opening_has_no_shell_or_mcp(self):
+    def test_sol_ac_003_author_remembers_only_own_feedback_across_rounds_and_retries(self):
+        from solving_mtg.tournament_feedback import report_tournament_feedback
+
+        archive = json.loads((self.run / 'round-1.json').read_text())
+        (self.run / 'round-2.json').write_text(json.dumps({**archive, 'round': 2}))
+        for number, reporter, bot in ((1, 'author:burn', 'burn'), (2, 'author:burn', 'burn'),
+                                      (3, 'author:burn', 'burn'), (1, 'judge:burn', 'burn'), (1, 'author:uw', 'uw')):
+            report_tournament_feedback(self.run, reporter=reporter, bot_id=bot, round_number=number,
+                                       category='ruleset', title='A finding', expected='A', observed='B')
+        first, forged = self.calls(('list_tournament_feedback', {'limit': 1}),
+                                   ('list_tournament_feedback', {'reporter': 'author:uw'}),
+                                   reporter='author:burn', round_number=2)
+        second, = self.calls(('list_tournament_feedback', {
+            'limit': 1, 'cursor': first['structuredContent']['next_cursor'],
+        }), reporter='author:burn', round_number=2)
+        rows = first['structuredContent']['rows'] + second['structuredContent']['rows']
+        self.assertEqual([(row['reporter'], row['round_number']) for row in rows],
+                         [('author:burn', 1), ('author:burn', 2)])
+        self.assertIsNone(second['structuredContent']['next_cursor'])
+        self.assertTrue(forged['isError'])
+
+    def test_sol_ac_003_opening_author_can_report_without_exposing_unplayed_rounds(self):
+        archive = self.run / 'round-1.json'
+        archive.write_text(json.dumps({'status': 'draft', 'round': 1}))
+        (self.run / 'tournament.json').write_text(json.dumps({'decks': {'burn': {}, 'uw': {}}}))
+        process = self.connection([{'method': 'tools/list'}], reporter='author:burn', feedback_only=True)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        items = json.loads(process.stdout.splitlines()[1])['result']['tools']
+        self.assertEqual({tool['name'] for tool in items},
+                         {'report_tournament_feedback', 'list_tournament_feedback'})
+        report = {'category': 'dsl', 'title': 'A model limitation', 'expected': 'A', 'observed': 'B'}
+        denied, wrong_game, stored = self.calls(
+            ('read_game', {'game_id': 'g1'}),
+            ('report_tournament_feedback', {**report, 'evidence': {'game_id': 'g1'}}),
+            ('report_tournament_feedback', report), reporter='author:burn', feedback_only=True,
+        )
+        self.assertTrue(denied['isError'])
+        self.assertTrue(wrong_game['isError'])
+        self.assertFalse(stored.get('isError'), stored)
+        entry, = list_tournament_feedback(self.run)['rows']
+        self.assertEqual((entry['reporter'], entry['round_number'], entry['bot_id']), ('author:burn', 1, 'burn'))
+        for scope in ({'reporter': 'judge:burn'}, {'reporter': 'author:uw'}, {'round_number': 2, 'reporter': 'author:burn'}):
+            self.assertNotEqual(self.connection([], feedback_only=True, **scope).returncode, 0)
+        from solving_mtg.league_session_mcp import SessionScope
+        command = launch_command('codex', self.run / 'reply.txt',
+                                 scope=SessionScope(self.run, 'burn', 1, 'author:burn', feedback_only=True))
+        tools, = [arg.partition('=')[2] for arg in command if '.enabled_tools=' in arg]
+        self.assertEqual(set(json.loads(tools)), {'report_tournament_feedback', 'list_tournament_feedback'})
+
+    def test_cannot_connect_to_a_draft_with_game_evidence_and_has_no_shell(self):
         self.assertNotEqual(self.connection([], round_number=2).returncode, 0)
         command = launch_command('codex', self.run / 'reply.txt')
         self.assertIn('shell_tool', command)

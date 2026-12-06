@@ -15,6 +15,23 @@ class LeagueSessionTest(TestCase):
         self.assertIn('a ciegas', prompt)
         self.assertNotIn('semillas reservadas:', prompt)
 
+    def test_sol_ac_002_author_prompt_applies_shared_and_control_checks(self):
+        roster = ['uw-control', 'red']
+        for bot, number in [('uw-control', 1), ('red', 1), ('uw-control', 3), ('red', 3)]:
+            with self.subTest(bot=bot, round=number):
+                prior = {'id': bot, 'version': 'r2', 'rules': []} if number > 1 else None
+                prompt = author_prompt(bot, roster, {'main': {}}, number, prior=prior)
+                for instruction in ('G1 y post-sideboard por separado', 'caso cercano donde esperar',
+                                    'si el hechizo resolvió', 'Cuando tu rol sea control',
+                                    'turnos 1 a 4', 'primer turno de estabilización',
+                                    'amenaza visible', 'maná abierto', 'cómo vas a cerrar el juego',
+                                    'reconoce el letal', 'primera ventana para protegerlo',
+                                    'plan base contra aggro o control', 'any de opponent_is_archetype',
+                                    'excepción con prioridad mayor', 'un plan de sideboard por rival'):
+                    self.assertIn(instruction, prompt)
+                if prior:
+                    self.assertIn('turno y coste que definen', prompt)
+
     def test_proposal_keeps_stable_bot_identity_and_version(self):
         value = {'id': 'red', 'archetype': 'red', 'version': 'r2', 'rules': []}
         self.assertEqual(decode_proposal('```json\n' + json.dumps(value) + '\n```', 'red', 2), value)

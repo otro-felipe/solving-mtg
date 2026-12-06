@@ -44,11 +44,13 @@ FEEDBACK_STATUSES = {"enum": list(tournament_feedback.STATUSES)}
 FEEDBACK_EVIDENCE = {
     "type": "object", "additionalProperties": False,
     "properties": {"game_id": STRING, "decision_id": {"type": "integer", "minimum": 0},
-                   "frame": {"type": "integer", "minimum": 0}, "tool_name": STRING,
-                   "call_id": STRING, "rule_id": STRING},
+                   "frame": {"type": "integer", "minimum": 0},
+                   "tool_name": {**STRING, "description": "Include together with call_id for a tool receipt."},
+                   "call_id": {**STRING, "description": "Include together with tool_name for a tool receipt."},
+                   "rule_id": STRING},
 }
 FEEDBACK_TOOLS = {name: getattr(tournament_feedback, name) for name in (
-    "report_tournament_feedback", "list_tournament_feedback", "review_tournament_feedback",
+    "report_tournament_feedback", "list_tournament_feedback", "review_tournament_feedback", "export_tournament_feedback",
 )}
 MULLIGAN_REQUIREMENT = {
     "type": "object", "additionalProperties": False, "required": ["cards"],
@@ -108,7 +110,8 @@ TOOLS = {
         Tool("list_tournament_feedback", "Page local tournament findings while reviewing a round or a finished tournament. "
              "Pass next_cursor as cursor with the same filters. Inspect evidence before confirming a problem.",
              {**TRACE_SCOPE, "category": FEEDBACK_CATEGORIES, "status": FEEDBACK_STATUSES,
-              "feedback_id": STRING, "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10},
+              "reporter": {**STRING, "maxLength": 80}, "feedback_id": STRING,
+              "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10},
               "cursor": STRING}),
         Tool("review_tournament_feedback", "Record a review with the reproduction, fix or rejection reason and a test or "
              "follow-up reference. Use expected_status to protect a concurrent review.",
@@ -116,6 +119,8 @@ TOOLS = {
               "expected_status": FEEDBACK_STATUSES, "resolution": {**STRING, "maxLength": 450},
               "follow_up": {**STRING, "maxLength": 200}},
              ("feedback_id", "reviewer", "status", "resolution", "follow_up")),
+        Tool("export_tournament_feedback", "Regenerate the private FEEDBACK.md index and each pilot's document. "
+             "Run after the final independent reviews, then read every pilot's file and triage unresolved reports.", {}),
         Tool("validate_ruleset", "Check a draft against the Rust ruleset parser.",
              {"ruleset": OBJECT}, ("ruleset",)),
         Tool("submit_ruleset", "Stage an immutable ruleset and optionally a revised main and sideboard for the round.",

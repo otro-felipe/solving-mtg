@@ -139,7 +139,9 @@ python3 -m solving_mtg --run runs/waste-not-pioneer tool report_tournament_feedb
 python3 -m solving_mtg --run runs/waste-not-pioneer tool list_tournament_feedback '{"status":"open","category":"engine","limit":5}'
 ```
 
-Al cerrar el torneo pide los reportes `open` y `confirmed`, continúa con `next_cursor` y revisa su evidencia. Con `review_tournament_feedback` registra `feedback_id`, `reviewer`, `status`, `resolution` y `follow_up`. Usa `confirmed` al reproducir, `resolved` cuando la prueba valida el cambio y `dismissed` cuando la reproducción descarta la hipótesis. Enlaza la prueba o el trabajo pendiente desde `follow_up`. Las correcciones van a una versión nueva después de preservar el binario y las estrategias congelados. La [guía de torneos locales](../../../docs/local-tournaments.md) contiene el ejemplo de revisión.
+Desde una sesión de autor, `league_evidence.list_tournament_feedback` recupera tus reportes y el estado de revisión. Llama a `report_tournament_feedback` al identificar un hallazgo que merezca reproducirse, aunque mantengas la versión actual. El archivo privado `feedback/<bot_id>/FEEDBACK.md` se actualiza con cada reporte y revisión.
+
+Al cerrar el torneo pide los reportes `open` y `confirmed`, continúa con `next_cursor` y revisa su evidencia. Con `review_tournament_feedback` registra `feedback_id`, `reviewer`, `status`, `resolution` y `follow_up`. Usa `confirmed` al reproducir, `resolved` cuando la prueba valida el cambio y `dismissed` cuando la reproducción descarta la hipótesis. Enlaza la prueba o el trabajo pendiente desde `follow_up`. Usa `export_tournament_feedback` después de las revisiones de la final y abre `feedback/FEEDBACK.md` para leer los documentos individuales, incluso los de autores que no enviaron reportes. Las correcciones van a una versión nueva después de preservar el binario y las estrategias congelados. La [guía de torneos locales](../../../docs/local-tournaments.md) contiene el ejemplo de revisión.
 
 ## Laboratorio de mulligan y sideboard
 

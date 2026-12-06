@@ -15,6 +15,42 @@ Trabaja desde la raíz de `solving-mtg`. Lee `AGENTS.md`, `GLOSARIO.md` y el dec
 - Para cada tierra utilitaria, identifica una amenaza del matchup contra la que importe su habilidad y cuánto cuesta adelantarla. Por ejemplo, en UW con No More Lies en mano, comprueba qué par de tierras deja maná blanco y azul en el segundo turno antes de preferir una tierra que solo da incoloro.
 - Usa [`mulligan_lab`](../solving-mtg-tournament/SKILL.md#laboratorio-de-mulligan-y-sideboard) para estimar exactamente la frecuencia de manos que cumplen el objetivo antes y después del sideboard. Compara por separado play y draw, prueba el costo de ir a seis o cinco, y distingue encontrar una respuesta de poder lanzarla con el maná disponible.
 
+### Cuando el deck cumple el rol de control
+
+- Traza los turnos 1 a 4 en play y draw. Para cada cruce, anota qué mano y secuencia de tierras permiten la primera respuesta, qué presión te obliga a gastar vidas para enderezar, y en qué turno puedes cubrir el coste de tu barrido. Comprueba también los colores cuando dos hechizos compiten por el mismo maná.
+- Separa amenaza presente, amenaza próxima y alcance después del barrido. Da a cada respuesta una ventana. Un counter puede evitar un disparo al entrar. Un removal al inicio del combate puede evitar un disparo al atacar. Si esperas un barrido, comprueba la vida que te queda y qué amenazas sobreviven, incluidas tierras animables y daño directo.
+- Prueba una mesa donde conviene desarrollar el motor de robo o una restricción y otra donde hacerlo sacrifica la única respuesta a la criatura que ya presiona. Cubre la estabilización posterior con una ruta de victoria y una reserva de maná. Define cómo cambia el plan post-sideboard con las amenazas nuevas que el rival puede presentar.
+
+### Compartir un plan entre arquetipos
+
+- Cuando varios rivales exijan la misma pauta, escríbela una vez. Una regla táctica basada en amenaza visible sirve también en G1 a ciegas. Si el criterio depende de un grupo conocido, usa `when.any` con un `opponent_is_archetype` por miembro. Escoge los IDs registrados para ese cruce. Reserva `profiles` para arquetipos exactos, porque un perfil de familia podría coincidir con uno específico y volver ambigua la identificación.
+- Modela cada excepción con el arquetipo concreto, las condiciones observables y una prioridad mayor. Una preferencia con la opción ausente deja evaluar la regla general. Prueba un miembro del grupo, la excepción con ambas opciones ofrecidas, la excepción sin su opción, un rival fuera del grupo y la posición en G1 cuando aún se desconoce el arquetipo.
+- Para UW, los rivales que presentan presión temprana pueden compartir criterios para conservar interacción y llegar al primer barrido. Contra Mono Red la excepción puede ser reservar una respuesta a [[Screaming Nemesis]], [[Sunspine Lynx]] o daño directo. Contra Selesnya, puede ser reservar un counter para [[Collected Company]] y juzgar el barrido según qué criaturas quedarían fuera de su alcance. Contra rivales de control, un plan compartido puede reservar interacción para sus cartas decisivas y robar en el paso final si la presión lo permite.
+- En `sideboard` escribe un plan completo por rival. Usa el mismo conjunto de cartas en varios planes cuando cumpla el mismo rol, y ajusta las entradas y salidas del arquetipo que requiera una excepción. Mantén los planes mutuamente excluyentes. Con un plan genérico superpuesto, el motor podría aplicar la excepción en G2 y todavía aplicar el plan genérico en G3. Comprueba la lista en ambos juegos.
+
+Ejemplo de condición para una regla de prioridad compartida. Aplica la condición de mesa del plan por separado en el mismo `when` y comprueba que la jugada está ofrecida.
+
+```json
+{
+  "your_turn": true,
+  "step": "PRECOMBAT_MAIN",
+  "stack_empty": true,
+  "any": [
+    {"opponent_is_archetype": "mono-red-aggro"},
+    {"opponent_is_archetype": "mono-black-aggro"},
+    {"opponent_is_archetype": "dimir-aggro"},
+    {"opponent_is_archetype": "selesnya-aggro"},
+    {"battlefield_count": {"filter": {"controller": "opponent", "type": "Creature", "power_at_least": 2}, "at_least": 2}}
+  ],
+  "battlefield_count": {
+    "filter": {"controller": "opponent", "type": "Creature", "mana_value_at_most": 2}, "at_least": 2
+  },
+  "has_option": {"card": "Temporary Lockdown", "zone": "hand"}
+}
+```
+
+Con dos criaturas baratas, una regla así puede darle prioridad a Lockdown. Una regla específica de mayor prioridad puede preferir [[Supreme Verdict]] si ambas limpiezas están ofrecidas, no controlas criaturas y Red tiene una amenaza que Lockdown dejaría viva. Con arquetipo desconocido, la rama de fuerza visible permite la respuesta genérica sin etiquetar al rival.
+
 ## Traducir a decisiones del motor
 
 1. Para cada situación importante escribe la señal visible, el tipo de decisión (`mulligan`, `bottom`, `priority`, `target`, `choice`, `attackers`, etc.), la acción legal, el motivo y la condición en que la acción cambia. Incluye un caso positivo y otro cercano donde la regla debe dejar pasar otra jugada. Distingue lanzar un hechizo en `priority` de elegir su objetivo en `target`.
