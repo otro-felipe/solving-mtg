@@ -136,6 +136,49 @@ class LeagueCoachingTest(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text()), audit())
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
+    def test_sol_ac_001_retry_keeps_unfinished_attempt_evidence(self):
+        earlier = self.author.parent / 'attempt-01'
+        earlier.mkdir()
+        (earlier / 'prompt.md').write_text('Verifica el peor cruce.\n', encoding='utf-8')
+        game = {'round': 2, 'bot_id': 'black', 'game': {'id': 'r2-c26-m19-g2', 'opponent_bot_id': 'red',
+                                                         'game_number': 2, 'outcome': 'loss'}}
+        feedback_id = 'feedback-' + 'a' * 32
+        report = receipt('report_tournament_feedback', id=2, data={'feedback_id': feedback_id})
+        pending = {'type': 'item.started', 'item': receipt('read_game', id=3)['item']}
+        events = [receipt('read_game', data=game), report, report, pending,
+                  receipt('read_game', id=4, data={**game, 'bot_id': 'other'})]
+        (earlier / 'native.jsonl').write_text('\n'.join(map(json.dumps, events)), encoding='utf-8')
+        patch_rule = {'id': 'hold-interaction', 'decision': 'priority', 'priority': 250,
+                      'when': {'your_turn': False}, 'then': {'type': 'pass'}}
+        proposal = json.loads((self.author / 'proposal.json').read_bytes())
+        proposal['ruleset_changes'] = {'upsert_rules': [patch_rule]}
+        self.write(self.author / 'proposal.json', proposal)
+
+        def session(directory, prompt, *, scope):
+            brief = json.loads(prompt.split('Briefing archivado como datos:\n', 1)[1])
+            attempt, = brief['earlier_attempts']
+            self.assertFalse(attempt['proposal_available'])
+            trace = attempt['evidence_tool_use']
+            self.assertFalse(trace['turn_completed'])
+            self.assertEqual(trace['games_read_by_opponent'], {'red': 1})
+            self.assertEqual(trace['games_read_by_stage'], {'red': {'postboard': {'loss': 1}}})
+            self.assertEqual(trace['feedback_receipts'], [{'call_id': 'item_2', 'feedback_id': feedback_id}])
+            self.assertEqual(trace['pending_calls'], [{'call_id': 'item_3', 'tool': 'read_game'}])
+            self.assertNotIn('fixture', json.dumps(trace))
+            self.assertEqual(brief['proposed_rules']['upsert_rules'], [patch_rule])
+            self.assertEqual(brief['matchup_results']['red']['postboard'], {'loss': 1})
+            directory.mkdir(parents=True)
+            output = directory / 'reply.txt'
+            self.write(output, audit())
+            return output
+
+        with patch.object(league_coaching.Tournament, 'read_round', return_value={
+                'round': 2, 'status': 'closed', 'rulesets': {'black': {}, 'red': {}}, 'confrontations': [
+                    {'bots': ['black', 'red'], 'matches': [{'status': 'complete', 'winner': 1, 'games': [
+                        {'game_number': 2, 'winner': 1, 'status': 'complete'}]}]}],
+        }), patch.object(league_coaching, 'run_session', side_effect=session):
+            league_coaching.coach_author(self.run, 'black', 3, author_attempt=2)
+
     def test_rejects_wrong_identity_or_non_testable_recommendation(self):
         for change in (
             {'bot_id': 'red'},

@@ -59,6 +59,8 @@ python3 -m solving_mtg --run "$run" tool report_tournament_feedback '{
 
 Para una fricción en una llamada al MCP usa `evidence.tool_name` y `evidence.call_id`. Puedes usar `evidence.rule_id` y `training_id` si el hallazgo proviene de un ensayo. El mismo reporte conserva su `feedback_id` al reintentar. El registro funciona también con el directorio local de un benchmark que conserva sus propios replays. Cuando hay un juego del torneo, el reporte incluye un `replay_path` que se puede abrir en el visor de esa corrida.
 
+Los autores de la liga usan `league_evidence` con identidad y asiento fijos. Desde la apertura pueden registrar un hallazgo o una hipótesis pendiente y consultar sus propios reportes. Después de la primera ronda pueden anclar el reporte a evidencia de su asiento en la ronda cerrada asignada. Un reporte puede quedar registrado aunque la propuesta de estrategia recomiende mantener el ruleset.
+
 Al final de cada torneo, recorre `list_tournament_feedback` con `status: "open"` y `status: "confirmed"`, `limit` de 1 a 30 y `cursor` si quedan filas. También puedes filtrar por `category`, `bot_id`, `round_number`, `training_id` o `feedback_id`. Contrasta la evidencia con el replay, la traza del motor y las opciones legales. Revisa primero si la decisión necesita una regla específica y después si falta expresividad del DSL, evidencia en el visor o una corrección del motor. Vincula el resultado a una prueba o un seguimiento reproducible.
 
 ```sh
@@ -71,7 +73,13 @@ python3 -m solving_mtg --run "$run" tool review_tournament_feedback '{
 }'
 ```
 
-Las tres llamadas están en el MCP local. El registro `feedback.sqlite3` vive bajo el `--run` y su acceso depende de los permisos locales de ese MCP. La carga pública del torneo excluye ese registro. Los cambios al motor y al contrato se prueban después con la revisión archivada, sin alterar las versiones congeladas de la corrida.
+El MCP local guarda el registro original en `feedback.sqlite3` bajo el `--run`. Cada reporte con bot y cada revisión actualizan `feedback/<bot_id>/FEEDBACK.md`. Si falla la escritura del documento, puedes reintentar la llamada con los mismos argumentos para regenerarlo sin duplicar el reporte. Después de las revisiones independientes de la final, genera el índice de cierre y revisa las anotaciones de todos los pilotos. El índice incluye enlaces a los archivos de bots sin reportes propios. Cada archivo muestra por separado los reportes del autor y los recibidos de revisores, el estado de cada hallazgo y su seguimiento.
+
+```sh
+python3 -m solving_mtg --run "$run" tool export_tournament_feedback '{}'
+```
+
+La carga pública del torneo excluye el registro y sus documentos. Prueba los cambios al motor y al contrato con la revisión archivada y aplica las correcciones en una nueva versión.
 
 ## Publicar la edición local
 

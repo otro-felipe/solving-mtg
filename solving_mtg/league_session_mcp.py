@@ -14,6 +14,7 @@ from .mcp import Server, TOOLS, Tool, serve
 from .mulligan_lab import mulligan_lab
 from .rule_analytics import _source_fields
 from .tournament import Tournament
+from .tournament_feedback import list_tournament_feedback
 from .training import read_training
 
 
@@ -22,7 +23,8 @@ SESSION_TOOLS = (
     'find_rule_activations', 'read_game', 'read_frozen_ruleset', 'mulligan_lab', 'report_tournament_feedback',
     'read_game_batch', 'sample_decision_evidence', 'query_matches',
 )
-AUTHOR_TOOLS = (*SESSION_TOOLS, 'run_manabase_trial')
+AUTHOR_TOOLS = (*SESSION_TOOLS, 'run_manabase_trial', 'list_tournament_feedback')
+OPENING_AUTHOR_TOOLS = ('report_tournament_feedback', 'list_tournament_feedback')
 TRAINING_EVIDENCE_TOOLS = {'query_matches', 'read_game', 'compact_game_history', 'read_game_batch'}
 FIXED_FIELDS = {'bot_id', 'round_number', 'training_id', 'reporter', 'sideboard_plans'}
 PAGE_SIZE = {
@@ -30,6 +32,7 @@ PAGE_SIZE = {
     'decision_stats': (10, 25), 'rule_stats': (12, 25), 'find_rule_activations': (10, 25), 'read_game': (3, 8),
     'read_frozen_ruleset': (10, 25),
     'query_matches': (10, 25),
+    'list_tournament_feedback': (5, 8),
 }
 REQUEST_BYTES = 16_384
 
@@ -41,11 +44,26 @@ class SessionScope:
     round_number: int
     reporter: str
     opponent_bot_id: str | None = None
+    feedback_only: bool = False
+
+    @property
+    def is_author(self):
+        return self.reporter == f'author:{self.bot}' and self.opponent_bot_id is None
+
+    @property
+    def tools(self):
+        if self.feedback_only:
+            return OPENING_AUTHOR_TOOLS
+        return AUTHOR_TOOLS if self.is_author else SESSION_TOOLS
 
     def cli_args(self):
         args = ['--run', str(self.run.resolve()), '--bot', self.bot, '--round', str(self.round_number),
                 '--reporter', self.reporter]
-        return args if self.opponent_bot_id is None else [*args, '--opponent', self.opponent_bot_id]
+        if self.opponent_bot_id is not None:
+            args.extend(['--opponent', self.opponent_bot_id])
+        if self.feedback_only:
+            args.append('--feedback-only')
+        return args
 
 
 def _tool(name, *, author_session=False):
@@ -56,6 +74,8 @@ def _tool(name, *, author_session=False):
         base = TOOLS[name]
     properties = {key: schema for key, schema in base.properties.items() if key not in FIXED_FIELDS}
     description = base.description.replace(' or training batch', '')
+    if name == 'list_tournament_feedback':
+        description = 'Read your own earlier reports and their review status. Pass next_cursor with the same filters.'
     if author_session and name in TRAINING_EVIDENCE_TOOLS:
         properties['training_id'] = {**base.properties['training_id'],
                                      'description': 'Use a closed training batch for this bot and assigned round.'}
@@ -90,8 +110,15 @@ class SessionServer(Server):
         engine = partial(select_engine, tournament)
         super().__init__(tournament, engine, archived_engine_factory=engine)
         self.scope = scope
-        self.author_session = scope.reporter == f'author:{scope.bot}' and scope.opponent_bot_id is None
-        self.tools = AUTHOR_TOOLS if self.author_session else SESSION_TOOLS
+        self.author_session = scope.is_author
+        self.tools = scope.tools
+        if scope.feedback_only:
+            if (not self.author_session or scope.round_number != 1
+                    or scope.bot not in tournament.settings()['decks']
+                    or tournament._round(1)['status'] != 'draft'):
+                raise ValueError('Opening feedback requires a registered author and a drafted first round')
+            self.archive = None
+            return
         self.archive = self.tournament.read_round(scope.round_number)
         if scope.bot not in self.archive['rulesets']:
             raise ValueError('The assigned bot did not play this round')
@@ -166,6 +193,10 @@ class SessionServer(Server):
             result['round_number'] = self.scope.round_number
         elif name == 'report_tournament_feedback':
             result = self._report_feedback(args)
+        elif name == 'list_tournament_feedback':
+            through_round = args.pop('round_number')
+            result = list_tournament_feedback(self.tournament.path, **args, reporter=self.scope.reporter,
+                                              through_round=through_round)
         else:
             result = super().call(name, args)
         if len(json.dumps(result, ensure_ascii=False).encode()) > RESULT_BYTES:
@@ -241,6 +272,8 @@ class SessionServer(Server):
         if not isinstance(evidence, dict):
             raise ValueError('evidence must be an object')
         if game_id := evidence.get('game_id'):
+            if self.scope.feedback_only:
+                raise ValueError('Opening author feedback cannot reference unplayed games')
             _read_game_page(self._projected_game(game_id), decision_id=evidence.get('decision_id'), limit=1)
         return super().call('report_tournament_feedback', {**args, 'reporter': self.scope.reporter})
 
@@ -265,11 +298,14 @@ def main():
     parser.add_argument('--round', type=int, required=True)
     parser.add_argument('--reporter', required=True)
     parser.add_argument('--opponent')
+    parser.add_argument('--feedback-only', action='store_true')
     args = parser.parse_args()
     try:
-        server = SessionServer(SessionScope(args.run, args.bot, args.round, args.reporter, args.opponent))
+        server = SessionServer(SessionScope(
+            args.run, args.bot, args.round, args.reporter, args.opponent, feedback_only=args.feedback_only,
+        ))
     except (ValueError, OSError):
-        parser.error('Expected a registered bot or matchup and a closed tournament round')
+        parser.error('Expected a registered bot with a closed round, or an opening author with a draft first round')
     serve(server, _bounded_lines(sys.stdin.buffer), sys.stdout)
 
 

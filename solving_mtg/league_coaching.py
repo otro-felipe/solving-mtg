@@ -9,7 +9,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from .league_session_mcp import SESSION_TOOLS, SessionScope
+from .analytics import _outcome
+from .league_session_mcp import AUTHOR_TOOLS, SessionScope
 from .league_sessions import compact_json, decode_object, run_session, write_private
 from .tournament import MAX_ROUNDS, Tournament
 
@@ -84,7 +85,8 @@ def _trial_summary(path, bot, previous, opponents):
             comparison = row.get('comparison', {})
             if not isinstance(comparison, dict):
                 continue
-            paired = _numeric_fields(comparison, ('paired_matches_per_arm', 'delta_win_rate', 'incomplete_blocks'))
+            paired = _numeric_fields(comparison, ('paired_matches_per_arm', 'delta_win_rate', 'incomplete_blocks',
+                                                   'changed_results'))
             interval = comparison.get('ci95_win_rate')
             if isinstance(interval, list) and len(interval) == 2 and all(
                 type(value) in (int, float) and isfinite(value) for value in interval
@@ -110,7 +112,10 @@ def _receipt_games(tool, data):
 
 def _tool_use(path, bot, previous, opponents):
     calls, examples, games = {}, {}, set()
-    seen = set()
+    games_by_opponent = {opponent: set() for opponent in opponents}
+    games_by_stage = {opponent: {'g1': Counter(), 'postboard': Counter()} for opponent in opponents}
+    feedback_receipts, started, seen = [], {}, set()
+    turn_completed = False
     game_pattern = re.compile(rf'r{previous}-c[0-9]+-m[0-9]+-g[0-9]+')
     with path.open(encoding='utf-8') as stream:
         for line in stream:
@@ -118,13 +123,21 @@ def _tool_use(path, bot, previous, opponents):
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not isinstance(event, dict) or event.get('type') != 'item.completed':
+            if not isinstance(event, dict):
+                continue
+            event_type = event.get('type')
+            if event_type == 'turn.completed':
+                turn_completed = True
+            if event_type not in {'item.started', 'item.completed'}:
                 continue
             item = event.get('item')
             if not isinstance(item, dict) or (item.get('type'), item.get('server')) != ('mcp_tool_call', 'league_evidence'):
                 continue
             tool, call_id = item.get('tool'), item.get('id')
-            if tool not in SESSION_TOOLS or not isinstance(call_id, str) or not re.fullmatch(r'item_[0-9]+', call_id):
+            if tool not in AUTHOR_TOOLS or not isinstance(call_id, str) or not re.fullmatch(r'item_[0-9]+', call_id):
+                continue
+            if event_type == 'item.started':
+                started[call_id] = tool
                 continue
             if call_id in seen:
                 continue
@@ -145,6 +158,10 @@ def _tool_use(path, bot, previous, opponents):
                 if len(representatives) < 2:
                     representatives.append({**example, 'status': 'failed'})
                 continue
+            if tool == 'report_tournament_feedback':
+                feedback_id = data.get('feedback_id')
+                if isinstance(feedback_id, str) and re.fullmatch(r'feedback-[0-9a-f]{32}', feedback_id):
+                    feedback_receipts.append({'call_id': call_id, 'feedback_id': feedback_id})
             args = item.get('arguments')
             args = args if isinstance(args, dict) else {}
             filters = args.get('filters')
@@ -159,7 +176,13 @@ def _tool_use(path, bot, previous, opponents):
                 game_id = game.get('id')
                 if not isinstance(game_id, str) or not game_pattern.fullmatch(game_id):
                     continue
-                games.add(game_id)
+                opponent = game['opponent_bot_id']
+                if game_id not in games:
+                    games.add(game_id)
+                    games_by_opponent[opponent].add(game_id)
+                    number, outcome = game.get('game_number'), game.get('outcome')
+                    if type(number) is int and number > 0 and outcome in ('win', 'loss', 'draw', 'incomplete'):
+                        games_by_stage[opponent]['g1' if number == 1 else 'postboard'][outcome] += 1
                 if 'game_id' not in example:
                     decisions = view.get('decisions')
                     if (isinstance(decisions, list) and decisions and isinstance(decisions[0], dict) and
@@ -168,7 +191,12 @@ def _tool_use(path, bot, previous, opponents):
                     example.update(game_id=game_id, opponent_bot_id=game['opponent_bot_id'])
             if len(representatives) < 2:
                 representatives.append(example)
+    pending = [{'call_id': call_id, 'tool': tool} for call_id, tool in started.items() if call_id not in seen]
     return {'counts': calls, 'games_read': sorted(games)[:24], 'distinct_games_read': len(games),
+            'games_read_by_opponent': {opponent: len(read) for opponent, read in games_by_opponent.items()},
+            'games_read_by_stage': {opponent: {stage: dict(outcomes) for stage, outcomes in stages.items() if outcomes}
+                                    for opponent, stages in games_by_stage.items() if any(stages.values())},
+            'turn_completed': turn_completed, 'pending_calls': pending[:8], 'feedback_receipts': feedback_receipts[:24],
             'examples': [example for group in examples.values() for example in group]}
 
 
@@ -180,7 +208,47 @@ def _author_prompt_parts(directory):
     return deck, instructions
 
 
-def author_audit_input(directory, bot, round_number, opponents):
+def _proposed_rules(proposal, strategy, prior):
+    patch = proposal.get('ruleset_changes')
+    if isinstance(patch, dict):
+        upserts = patch.get('upsert_rules', [])
+        removed = patch.get('remove_rules', [])
+    elif prior:
+        old = {rule['id']: rule for rule in prior.get('rules', [])}
+        new = {rule['id']: rule for rule in strategy.get('rules', []) if isinstance(rule, dict) and 'id' in rule}
+        upserts = [rule for key, rule in new.items() if rule != old.get(key)]
+        removed = sorted(old.keys() - new.keys())
+    else:
+        return {}
+    summaries = []
+    for rule in upserts[:12]:
+        summary = {key: rule[key] for key in ('id', 'decision', 'priority', 'when', 'then') if key in rule}
+        if len(compact_json(summary)) > 1600:
+            summary = {'id': rule['id'], 'decision': rule['decision'], 'conditions_omitted': True}
+        summaries.append(summary)
+    return {'upsert_rules': summaries, 'remove_rules': removed[:12],
+            'total_upserts': len(upserts), 'total_removals': len(removed)}
+
+
+def _matchup_results(archive, bot, opponents):
+    results = {}
+    for cross in archive.get('confrontations', []):
+        if bot not in cross['bots']:
+            continue
+        seat = cross['bots'].index(bot)
+        opponent = cross['bots'][1 - seat]
+        if opponent not in opponents:
+            continue
+        counts = {'bo3': Counter(), 'g1': Counter(), 'postboard': Counter()}
+        for match in cross['matches']:
+            counts['bo3'][_outcome(match, seat)] += 1
+            for game in match['games']:
+                counts['g1' if game['game_number'] == 1 else 'postboard'][_outcome(game, seat)] += 1
+        results[opponent] = {stage: dict(outcomes) for stage, outcomes in counts.items()}
+    return results
+
+
+def author_audit_input(directory, bot, round_number, opponents, *, prior=None):
     deck, instructions = _author_prompt_parts(directory)
     proposal = (_object(directory / 'proposal.json') if round_number > 1
                 else {'ruleset': _object(directory / 'ruleset.json')})
@@ -193,6 +261,7 @@ def author_audit_input(directory, bot, round_number, opponents):
         'registered_deck': deck,
         'rationale': _rationale(proposal.get('rationale')),
         'deck_delta': _deck_delta(deck, proposal.get('deck_candidate')),
+        'proposed_rules': _proposed_rules(proposal, strategy, prior),
         'test_opponents': (list(dict.fromkeys(rival for rival in proposed_opponents if rival in opponents))
                            if isinstance(proposed_opponents, list) else []),
         'evidence_tool_use': _tool_use(directory / 'native.jsonl', bot, round_number - 1, opponents),
@@ -246,6 +315,7 @@ def coach_prompt(bot, round_number, opponents, evidence):
     return f"""Eres el coach independiente del autor de {bot} en la ronda {round_number} de un torneo Pioneer de bots.
 Audita si las instrucciones ayudaron a tomar mejores decisiones sobre reglas, mazo y sideboard. El briefing archivado es evidencia del encargo del autor. Tu encargo es evaluarlo.
 Encuentra instrucciones ambiguas, análisis omitidos y usos repetitivos o ineficaces de herramientas. Los recibos resumidos prueban ejecuciones, no demuestran que el autor entendió cada posición. Distingue resultados de juegos y BO3, y asociación de prueba pareada. Usa la justificación explícita del autor, los IDs y los resultados para sugerir cambios concretos al próximo encargo.
+Contrasta los juegos leídos de cada rival con los cruces que más costaron, incluidas las derrotas post-sideboard y los intentos anteriores sin propuesta. Distingue una consulta fallida, un hallazgo guardado y una corrección ensayada. Si una regla propuesta era demasiado estrecha, especifica el caso que excluyó, el control cercano y el aprendizaje aplicable a otros arquetipos sin compartir sus trazas privadas.
 {tools}
 Propón un intercambio Pioneer legal sobre registered_deck que conserve el núcleo y pueda probarse cambiando solo el mazo frente a un rival congelado, o sustenta con evidencia por qué conservar la lista ante un rival y qué verificarías después. Si hubo un intento previo sin propuesta, revisa cómo se le pidió analizar y entregar la respuesta. Rivales registrados: {compact_json(opponents)}.
 Devuelve solo JSON con bot_id={bot!r}, round={round_number}, prompt_changes y analysis_changes (listas de texto), y test_next con kind (tech_card o retain), opponent_bot_id, hypothesis, evidence y test. Si es tech_card agrega swap con zone (main o sideboard), in y out con nombres exactos y conteos. Incluye referencias concretas en evidence como texto o como una lista de textos. Las propuestas requieren validación y ensayo del coordinador.
@@ -287,7 +357,10 @@ def coach_author(run, bot, round_number, *, attempt=1, author_attempt=1):
             raise ValueError('The audited author must have a seat in the previous closed round')
         scope = SessionScope(run, bot, round_number - 1, f'coach:{bot}')
     source = run / 'authors' / f'r{round_number}' / bot / f'attempt-{author_attempt:02}'
-    evidence = author_audit_input(source, bot, round_number, opponents)
+    prior = previous['rulesets'][bot] if scope else None
+    evidence = author_audit_input(source, bot, round_number, opponents, prior=prior)
+    if scope:
+        evidence['matchup_results'] = _matchup_results(previous, bot, opponents)
     if (snapshot_path := run / f'round-{round_number}.json').is_file():
         snapshot = _object(snapshot_path)
         if snapshot.get('status') in {'running', 'closed'}:
@@ -298,8 +371,11 @@ def coach_author(run, bot, round_number, *, attempt=1, author_attempt=1):
         earlier = source.parent / f'attempt-{number:02}'
         if (earlier / 'prompt.md').is_file():
             _, instructions = _author_prompt_parts(earlier)
-            earlier_attempts.append({'attempt': number, 'instructions': instructions,
-                                     'proposal_available': (earlier / 'proposal.json').is_file()})
+            summary = {'attempt': number, 'instructions': instructions,
+                       'proposal_available': (earlier / 'proposal.json').is_file()}
+            if (trace := earlier / 'native.jsonl').is_file():
+                summary['evidence_tool_use'] = _tool_use(trace, bot, round_number - 1, opponents)
+            earlier_attempts.append(summary)
     if earlier_attempts:
         evidence['earlier_attempts'] = earlier_attempts
     output = run_session(directory, coach_prompt(bot, round_number, opponents, evidence), scope=scope)

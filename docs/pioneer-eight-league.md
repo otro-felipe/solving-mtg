@@ -74,6 +74,16 @@ python3 -m solving_mtg.league_coaching --run "$run" --round 3 --author-attempt 2
 
 Usa `--author-attempt` para escoger el intento que produjo los insumos de ensayo. La siguiente sesión del autor recibe el resultado de su propia auditoría. Autores, jueces y revisores de proceso pueden usar `report_tournament_feedback` con su identidad de sesión.
 
+## Cerrar el aprendizaje del torneo
+
+Una vez cerrada la final y recibidas sus revisiones, genera el índice y lee el `FEEDBACK.md` de cada piloto. Los autores registran hallazgos mediante el MCP desde la sesión de apertura y pueden retomar sus propios reportes entre rondas. El registro incluye hallazgos que quedaron fuera del JSON final o que se guardaron antes de que una sesión se interrumpiera.
+
+```sh
+python3 -m solving_mtg --run "$run" tool export_tournament_feedback '{}'
+```
+
+Abre `feedback/FEEDBACK.md`, comprueba la cobertura de los ocho autores y reúne los casos que comparten causa. Usa `review_tournament_feedback` para dejar una reproducción y un seguimiento. Distingue un defecto del motor, una decisión de ruleset, una hipótesis sin prueba y una señal de un ensayo pequeño. Para transferir una lección conserva el patrón, el caso positivo y el caso cercano donde la acción original funciona. Incorpora los patrones comunes al prompt de autor y a las guías de construcción y evaluación. En roles de control revisa en particular el ritmo inicial, los colores disponibles, las ventanas de interacción y las amenazas que sobreviven a un barrido.
+
 ## Publicar y verificar
 
 ```sh

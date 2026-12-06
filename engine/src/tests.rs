@@ -299,6 +299,51 @@ fn keeps_best_matching_rule_when_an_earlier_answer_is_unavailable() {
 }
 
 #[test]
+fn sol_ac_005_applies_family_rules_with_exact_matchup_exceptions_and_blind_defaults() {
+    let land = |card: &str| json!({"type":"prefer","card":card,"zone":"hand","pick":"first"});
+    let mut request = game_request(vec![
+        rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"})),
+        rule("red-exception", "priority", 300, json!({"your_turn":true,"step":"PRECOMBAT_MAIN",
+             "opponent_is_archetype":"mono-red-aggro"}), land("Island")),
+        rule("aggro-base", "priority", 200, json!({"your_turn":true,"step":"PRECOMBAT_MAIN","any":[
+             {"opponent_is_archetype":"mono-red-aggro"}, {"opponent_is_archetype":"selesnya-aggro"}
+        ]}), land("Plains")),
+        rule("blind-default", "priority", 100, json!({"your_turn":true,"step":"PRECOMBAT_MAIN"}), land("Plains")),
+    ]);
+    request["rulesets"][1]["rules"] = json!([rule("keep", "mulligan", 100, json!({}), json!({"type":"keep"}))]);
+
+    for (known, opponent, has_island, expected_rule, expected_card) in [
+        (true, "mono-red-aggro", true, "red-exception", "Island"),
+        (true, "mono-red-aggro", false, "aggro-base", "Plains"),
+        (true, "selesnya-aggro", true, "aggro-base", "Plains"),
+        (true, "mono-black-control", true, "blind-default", "Plains"),
+        (false, "mono-red-aggro", true, "blind-default", "Plains"),
+    ] {
+        request["open_archetypes"] = json!(known);
+        request["archetypes"][1] = json!(opponent);
+        request["rulesets"][1]["archetype"] = json!(opponent);
+        request["decks"][0]["main"] = if has_island { json!({"Plains":30,"Island":30}) } else { json!({"Plains":60}) };
+        let result = simulate(request.clone());
+        let decision = result["decisions"].as_array().unwrap().iter().find(|row|
+            row["seat"] == 0 && row["decision"] == "priority" && row["step"] == "PRECOMBAT_MAIN"
+        ).unwrap();
+        assert_eq!(decision["observation"]["opponent_archetype"], if known { json!(opponent) } else { serde_json::Value::Null });
+        assert_eq!(decision["rule_id"], expected_rule, "opponent {opponent}, declared {known}, Island {has_island}");
+        assert_eq!(decision["chosen"]["card"], expected_card);
+    }
+
+    request["rulesets"][0]["profiles"] = json!([
+        {"archetype":"mono-red-aggro","when":{"opponent_has_played":{"card":"Island"}}}
+    ]);
+    let result = simulate(request);
+    let decisions = result["decisions"].as_array().unwrap();
+    assert!(decisions.iter().any(|row| row["rule_id"] == "blind-default"
+        && row["observation"]["opponent_archetype"].is_null()));
+    assert!(decisions.iter().any(|row| row["rule_id"] == "red-exception"
+        && row["observation"]["archetype_basis"] == "inferred"));
+}
+
+#[test]
 fn records_seven_drawn_and_six_kept_after_one_mulligan() {
     let result = simulate(game_request(vec![
         rule(

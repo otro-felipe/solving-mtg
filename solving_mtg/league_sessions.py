@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 
-from .league_session_mcp import AUTHOR_TOOLS, SESSION_TOOLS, SessionScope
+from .league_session_mcp import SessionScope
 
 
 DSL = """
@@ -20,6 +20,13 @@ When: all/any list of conditions, not condition, step (PRECOMBAT_MAIN,POSTCOMBAT
 CardFilter: card,type,controller(self/opponent),kind,tapped,mana_value_at_least,mana_value_at_most,mana_value_parity(even/odd),power_at_least,power_at_most,toughness_at_least,toughness_at_most,keywords_all,produces_all. Selector: type,card,player,zone(hand/battlefield/graveyard/outside),controller,index,value,battlefield:CardFilter. Then: {type:choose|prefer|exclude|pass|keep|mulligan|done|decline|defer,card,player,zone,controller,value,index,battlefield,pick:first|last}; omit unused keys. For `yes_no`, use Boolean `value:true` or `value:false`, or `type:decline` for no. Always choose a legal option; unavailable choices defer. `exclude` removes the matching options for the base policy too; `pass` commits immediately. Use positive suggestions except when you can prove the entire allowed scope of a veto is harmful. Card selectors for land/spell at priority use a real card name with zone hand; do not invent a then.type or broad choose-first rule.
 Profiles: {archetype,when:{opponent_has_played:{card:"…"}}} may combine independent public evidence via all/any. Conflict means unknown. Match archetype strings precisely to opponent IDs, not labels. Sideboard: {id,title,explanation,when:{opponent_is_archetype:"ID"},in:{"Name":n},out:{"Name":n}}. Names and counts must exist in the correct registered zone. Keep size equal. Use a single applicable plan against an opponent, applied at most once. From G2 IDs are declared. A missing optional plan leaves the baseline.
 """
+
+TACTICAL_GUIDANCE = """Estudia tu rol en cada cruce. Evalúa G1 y post-sideboard por separado, y cuando tengas evidencia distingue salir de robar. Empieza por el cruce más débil o por la primera ventana que se pierde con frecuencia. En G1 responde a una amenaza visible aunque el perfil rival siga desconocido. Usa la inferencia del arquetipo para preferencias adicionales y para planes específicos.
+Define un plan base contra aggro o control cuando varios cruces pidan la misma respuesta. Para un grupo conocido usa when.any de opponent_is_archetype con los IDs registrados que comparten el plan. Conserva reglas basadas en mesa, pila y recursos cuando el arquetipo siga desconocido. Usa una excepción con prioridad mayor y condiciones concretas si un arquetipo exige otra respuesta. Si la opción de esa excepción falta, deja que la regla general pueda actuar. Comprueba el grupo, la excepción y un rival ajeno al grupo. Conserva un plan de sideboard por rival con sus intercambios completos.
+Sigue la acción desde la prioridad, los modos, X, objetivos y pagos hasta comprobar si el hechizo resolvió. Revisa primero las decisiones frecuentes que toma el respaldo. Distingue un recurso ausente de una opción ofrecida y rechazada. En un hechizo con X, un coste pagable y un objetivo válido son dos comprobaciones distintas. Compara el objetivo elegido con el más peligroso entre los legales. Usa una señal de mesa para proponer una preferencia, una excepción verificable y un caso cercano donde esperar siga siendo correcto. Prueba la misma situación en ambos turnos si la regla depende de fase o prioridad.
+Cuando presionas, contrasta quitar un bloqueador con sumar daño al jugador y reconoce el letal antes de desviar ataques a un planeswalker. Si dependes de un combo, identifica la primera ventana para protegerlo o rearmarlo. Cuando alternas presión e interacción, escribe qué estado de la mesa, recursos o evidencia pública te hace cambiar de rol.
+Cuando tu rol sea control, planifica los turnos 1 a 4. Define qué manos tienen fuentes enderezadas y los colores para la primera respuesta en play y draw. Antes de girar el maná para robar, desarrollar o poner una restricción, comprueba qué amenaza deja activa y qué interacción pierdes. Describe cuándo necesitas el removal puntual, cuándo puedes esperar un barrido y qué sobrevive al barrido, incluidas las tierras que se animan. Planifica el primer turno de estabilización, el maná abierto que necesitas contra la siguiente amenaza y cómo vas a cerrar el juego. En post-sideboard revisa las amenazas nuevas y prioriza las respuestas que cubran su ventana de entrada o combate.
+Ensaya primero la regla, el plan de sideboard y el cambio de cartas de forma separada cuando sea posible. Para una corrección concreta pide al coordinador bifurcar la decisión original. Usa juegos nuevos contra el mismo rival congelado para medir BO3. Si tocas la lista general, comprueba también el cruce que puede perder una función importante. Conserva el hallazgo aunque la propuesta no gane el ensayo."""
 
 
 def compact_json(value):
@@ -54,15 +61,43 @@ def author_prompt(bot, roster, deck, round_number, *, prior=None, feedback=None,
                       'una victoria donde exista la misma decisión. Usa unit:"game" para una hipótesis sobre el juego o '
                       'unit:"match" para una hipótesis de BO3. Revisa las anclas juntas con read_game_batch o abre una sola '
                       'con read_game. Usa compact_game_history para reconstruir la secuencia y read_frozen_ruleset con rule_id '
-                      'para leer la regla exacta. Si observas una fricción '
-                      'del motor, DSL, reglas, MCP o replay, llama report_tournament_feedback y cita el juego. '
-                      'Para evaluar la base de maná usa query_matches con turn:3 y mana_cost:"{2}{B}". Agrupa por '
+                      'para leer la regla exacta. Si un cruce cae después del sideboard, inspecciona las primeras ventanas '
+                      'de prioridad que lo explican y sigue la secuencia hasta cantidad, objetivo, pago y estado siguiente. '
+                      'Comprueba cada opción ofrecida, si actuó una regla o el respaldo, y un control cercano donde '
+                      'conservar la línea original sea razonable. Pide al coordinador bifurcar la decisión con el binario '
+                      'y azar originales si eso puede confirmar la causa. Para medir eficacia BO3, pide un ensayo pareado '
+                      'del cambio contra el mismo rival, motor, lista y play/draw, con semillas de práctica independientes. '
+                      'Distingue victorias de juegos y de BO3. Describe como preliminar una muestra pequeña o un intervalo '
+                      'que admita cero. '
+                      'Para evaluar la base de maná usa query_matches con el turno y coste que definen la ventana de ese cruce. '
+                      'Por ejemplo, turn:3 y mana_cost:"{1}{W}{W}" si intentas cubrir Temporary Lockdown. Agrupa por '
                       'rival, play/draw o número de tierras y revisa la cobertura antes de interpretar las tasas. '
                       'Separa robar pocas tierras, entrar girado y no tener los colores a tiempo. Si hay una '
                       'alternativa, usa run_manabase_trial con el mismo seed, las mismas reglas y un intercambio '
                       'concreto. Incluye el matchup que motiva el cambio. Considera la consistencia, la función '
                       'de cada tierra y el resultado BO3 por separado. Una muestra chica sirve para priorizar.'
-                      if prior is not None else '')
+                      if prior is not None else 'El MCP league_evidence de apertura solo registra y consulta feedback propio.')
+    feedback_example = {
+        'category': 'ruleset',
+        'title': 'La elección de X deja a March sin objetivo',
+        'expected': 'Elegir el X pagable que permite exiliar la criatura rival.',
+        'observed': 'El respaldo eligió X=0. X=2 estaba ofrecido y permitía exiliar la criatura.',
+        'evidence': {'game_id': f'r{round_number - 1}-c1-m1-g1', 'decision_id': 42},
+    } if prior is not None else {
+        'category': 'dsl', 'title': 'Falta condición para distinguir dos líneas',
+        'expected': 'La regla puede distinguir si una criatura está atacando.',
+        'observed': 'Pendiente de verificar si el filtro existe para esta revisión.',
+    }
+    feedback_tools = (
+        'Consulta list_tournament_feedback al retomar una investigación y usa su next_cursor si hay más páginas. '
+        'Registra una fricción reproducible o una hipótesis pendiente con report_tournament_feedback al encontrarla, '
+        'aunque no entre en tu propuesta final. Identifica motor, DSL, ruleset, MCP o replay y distingue lo observado '
+        'de lo que falta confirmar. Ancla al game_id y decision_id que leíste. Para un problema de MCP, envía tool_name '
+        'y call_id juntos si tienes ambos. Da el resultado y las limitaciones de un ensayo sin pegar logs privados. Conserva el feedback_id y '
+        'úsalo en rationale si sustenta un cambio. El MCP actualiza FEEDBACK.md. No edites el archivo a mano. '
+        'Ejemplo para report_tournament_feedback. Adapta la categoría, el hallazgo y la evidencia real. '
+        + compact_json(feedback_example)
+    )
     costs_dsl = """
 Decisiones con costes: CardFilter también admite token:boolean, ward:boolean y ward_cost:{kind,amount?,mana?}. Selector y Then también admiten additional_cost y choice_cost con esa forma. `when.choice_context` admite `reason` (ward, spell_cost, effect), `stage` (offer, select_cards, select_alternative), `source_controller` (self, opponent), `affected_card` (hechizo o fuente que Ward contrarrestaría) y `cost`. `when.source_card` identifica la carta que originó la decisión. Costes: discard, sacrifice, pay_life, collect_evidence y mana. Consulta cartas en mesa y opciones legales para distinguir un pago que agrava la posición de uno que conviene.
 Antes del removal, comprueba si solo quedan objetivos con Ward. Considera un edicto que no hace objetivo a la criatura o esperar otra ventana, con excepción explícita para la amenaza urgente. Frente al disparo de Ward, decide si pagar con riesgo inmediato, carta que se pierde si declinas y cartas realmente prescindibles en mano. Un descarte puede ser útil si habilita tu propio plan de cementerio. Si vas a pagar, escribe la regla de selección también. Ante Sheoldred's Edict o Momentum Breaker, conserva la pieza que habilita tu plan, y prioriza como sacrificio una ficha o recurso reemplazable cuando sea una opción legal. Ten en cuenta el tipo que exige el efecto, daño disponible, bloqueo, valor futuro y redundancia. No supongas que un coste ofrecido después de lanzar el hechizo aún se puede evitar pasando prioridad.
@@ -120,8 +155,11 @@ Reglas aprobadas anteriores: {compact_json(prior) if prior else 'Primera propues
 Feedback del juez y ensayos que puedes usar: {compact_json(feedback) if feedback else 'Sin revisión previa'}
 {coaching_context}
 {evidence_tools}
+{feedback_tools}
 
 {strategy_scope} Una regla situacional útil puede mencionar una carta legal que hoy no juegas. Usa IDs semánticos estables, títulos breves y explicaciones verificables en español. Revisa si la regla que juega una carta explica el resultado que observaste. Si una opción no es inequívoca, especifica pick first. No inventes campos.
+
+{TACTICAL_GUIDANCE}
 
 {DSL}
 {costs_dsl}
@@ -217,10 +255,9 @@ def launch_command(binary, output, model='gpt-6.2-sol', effort='medium', *, scop
                '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '-c', 'web_search="disabled"',
                '--model', model, '-c', f'model_reasoning_effort="{effort}"']
     if scope is not None:
-        enabled = AUTHOR_TOOLS if scope.reporter == f'author:{scope.bot}' and scope.opponent_bot_id is None else SESSION_TOOLS
         config = {'command': sys.executable, 'cwd': str(Path(__file__).resolve().parents[1]),
                   'args': ['-B', '-m', 'solving_mtg.league_session_mcp', *scope.cli_args()],
-                  'enabled_tools': enabled, 'required': True, 'default_tools_approval_mode': 'approve'}
+                  'enabled_tools': scope.tools, 'required': True, 'default_tools_approval_mode': 'approve'}
         for key, value in config.items():
             command.extend(['-c', f'mcp_servers.league_evidence.{key}={json.dumps(value, ensure_ascii=False)}'])
     return [*command, '--json', '-o', str(output), '-']
@@ -329,13 +366,14 @@ def initial_author(run, bot, roster, round_number, attempt, previous=None, judge
     else:
         deck = json.loads((run / 'decks' / f'{bot}.json').read_text())
         prior = feedback = None
+    scope = SessionScope(run, bot, round_number - 1 if previous else 1, f'author:{bot}', feedback_only=not previous)
     output = run_session(run / 'authors' / f'r{round_number}' / bot / f'attempt-{attempt:02}',
                          author_prompt(bot, roster, deck, round_number, prior=prior, feedback=feedback,
                                        coaching=coaching_feedback(run, bot, round_number) if previous else None,
                                        cost_decisions=cost_decisions, cost_reductions=cost_reductions,
                                        mana_affordability=mana_affordability, priority_actions=priority_actions,
                                        ordered_choices=ordered_choices, battlefield_power=battlefield_power),
-                         scope=SessionScope(run, bot, round_number - 1, f'author:{bot}') if previous else None)
+                         scope=scope)
     reply = output.read_text()
     value = decode_proposal(reply, bot, round_number, prior=prior)
     write_private(output.with_name('ruleset.json'), json.dumps(value, ensure_ascii=False, indent=2) + '\n')
