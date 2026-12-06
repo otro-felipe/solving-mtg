@@ -73,21 +73,66 @@ def _decision(decisions, seat, identifier):
     return next((row for row in decisions if row.get('id') == identifier and row.get('seat') == seat), None)
 
 
-def _same_anchor(reference, replayed):
+def _card_state(card):
+    if isinstance(card, dict):
+        return {key: _card_state(value) for key, value in card.items()
+                if key not in {'permanent_id', 'object_id'}}
+    if isinstance(card, list):
+        return [_card_state(value) for value in card]
+    return card
+
+
+def _same_position(reference, replayed, *, payment_veto=False):
     if replayed is None:
         return False
-    fields = ('id', 'seat', 'turn', 'step', 'decision')
-    if any(reference.get(key) != replayed.get(key) for key in fields):
+    if any(reference.get(key) != replayed.get(key) for key in ('seat', 'turn', 'step', 'decision')):
         return False
-    fields = ('source_card', 'your_turn', 'remaining_mana_cost', 'own_life', 'opponent_life')
     before = reference.get('observation', {})
     after = replayed.get('observation', {})
-    return all(before.get(key) == after.get(key) for key in fields)
+    fields = ('source_card', 'your_turn', 'remaining_mana_cost', 'own_life', 'opponent_life',
+              'own_mana_pool', 'opponent_hand_count', 'revolt')
+    if any(before.get(key) != after.get(key) for key in fields):
+        return False
+    if sorted(before.get('own_hand') or ()) != sorted(after.get('own_hand') or ()):
+        return False
+    def board(view):
+        cards = _card_state(view.get('battlefield') or [])
+        if payment_veto:
+            for card in cards:
+                types = card.get('types') or []
+                if card.get('controller') == 'opponent' and 'land' in types and 'creature' not in types:
+                    card.pop('tapped', None)
+        return cards
+
+    return board(before) == board(after) and all(
+        _card_state(before.get(key, [])) == _card_state(after.get(key, []))
+        for key in ('stack', 'graveyard', 'selection', 'choice_context')
+    )
+
+
+def _locate_position(reference, records):
+    original_id = _decision(records, reference.get('seat'), reference.get('id'))
+    if _same_position(reference, original_id):
+        return original_id
+    matches = [row for row in records if _same_position(reference, row)]
+    if not matches:
+        matches = [row for row in records if _terminal_veto(reference, row)
+                   and _same_position(reference, row, payment_veto=True)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _terminal_veto(reference, evaluated):
+    old = reference.get('chosen', {})
+    new = evaluated.get('chosen', {})
+    return (old.get('type') == 'card' and old.get('action_kind') == 'cast_spell'
+            and new.get('card') != old.get('card')
+            and {'card': old.get('card'), 'reason': 'terminal_mana_payment'}
+            in evaluated.get('policy_exclusions', ()))
 
 
 def rehearse_repairs(archive, engine, bot, candidate, repairs):
     results = []
-    games = {}
+    games, baselines = {}, {}
     for repair in repairs:
         game_id = repair['game_id']
         decision_id = repair['decision_id']
@@ -108,17 +153,30 @@ def rehearse_repairs(archive, engine, bot, candidate, repairs):
             results.append({**repair, 'passed': False, 'reason': 'expected_action_is_not_an_archived_alternative'})
             continue
         request = game['request']
+        if game_id not in baselines:
+            baselines[game_id] = engine({**request, 'trace': True})
+        baseline = baselines[game_id]
+        target = _locate_position(reference, baseline.get('decisions', ()))
+        if target is None or baseline.get('status') != 'complete':
+            results.append({**repair, 'passed': False, 'reason': 'archived_position_not_reproduced'})
+            continue
+        replayed_id = target['id']
         result = engine({**request, 'trace': True, 'strategy_override': {
-            'decision_id': decision_id, 'seat': seat, 'ruleset': candidate,
+            'decision_id': replayed_id, 'seat': seat, 'ruleset': candidate,
         }})
-        evaluated = _decision(result.get('decisions', ()), seat, decision_id)
-        if result.get('strategy_override_applied') is not True or not _same_anchor(reference, evaluated):
+        evaluated = _decision(result.get('decisions', ()), seat, replayed_id)
+        accepted = False
+        terminal_veto = evaluated is not None and _terminal_veto(reference, evaluated)
+        if result.get('strategy_override_applied') is not True or not _same_position(
+                reference, evaluated, payment_veto=terminal_veto):
             reason = 'archived_position_not_reproduced'
         elif result.get('status') != 'complete':
             reason = 'incomplete_replay'
-        elif not check_action(result.get('decisions', []), seat, repair):
+        elif terminal_veto:
+            reason, accepted = 'terminal_payment_veto', True
+        elif not check_action([evaluated], seat, {**repair, 'decision_id': replayed_id}):
             reason = 'expected_action_not_selected'
         else:
-            reason = None
-        results.append({**repair, 'passed': reason is None, 'reason': reason})
+            reason, accepted = None, True
+        results.append({**repair, 'replayed_decision_id': replayed_id, 'passed': accepted, 'reason': reason})
     return results
