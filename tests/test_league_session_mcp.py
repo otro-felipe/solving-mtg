@@ -89,16 +89,23 @@ class LeagueSessionMcpTest(TestCase):
             def version(self):
                 return 'frozen'
             def __call__(self, request):
-                return {'status': 'complete', 'winner': 0, 'turns': 5, 'override_applied': 'override' in request}
+                return {'status': 'complete', 'winner': 0, 'turns': 5, 'override_applied': 'override' in request,
+                        'decisions': [
+                            {'id': 2, 'seat': 0, 'step': 'PRECOMBAT_MAIN'},
+                            {'id': 3, 'seat': 1, 'observation': {'own_hand': ['Other seat secret']}},
+                            {'id': 4, 'seat': 0, 'step': 'BEGIN_COMBAT', 'observation': {'own_life': 12}},
+                        ]}
 
         server = SessionServer(SessionScope(self.run, 'burn', 1, 'judge:burn:uw', 'uw'))
         server.archive['settings']['engine_version'] = 'frozen'
         server.archived_engine_factory = lambda **_: BranchEngine()
         with patch('solving_mtg.mcp.game_request_from_archive', return_value={}) as request:
             result = server.call('compare_lines', {'game_id': 'g1', 'decision_id': 2,
-                                                   'alternatives': [{'type': 'pass'}]})
+                                                   'alternatives': [{'type': 'pass'}], 'followup': 1})
         self.assertEqual(request.call_args.args[1:], ('g1', 'burn', 2))
         self.assertTrue(result['alternatives'][0]['applied'])
+        self.assertEqual([decision['id'] for decision in result['alternatives'][0]['followup']], [4])
+        self.assertNotIn('Other seat secret', json.dumps(result))
 
     def test_only_authors_can_request_isolated_mana_trials(self):
         process = self.connection([{'method': 'tools/list'}], reporter='author:burn')

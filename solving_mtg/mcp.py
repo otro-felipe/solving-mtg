@@ -247,8 +247,10 @@ TOOLS = {
                                   "description": "Draft in/out plans tested independently against the registered main and sideboard."}},
              ("bot_id", "requirements")),
         Tool("compare_lines", "Replay a saved game with different legal answers and the original random seed. "
-             "Select exactly one closed round_number or training_id.",
+             "Select exactly one closed round_number or training_id. Optionally include the next projected decisions for this seat.",
              {**TRACE_SCOPE, "game_id": STRING, "decision_id": INTEGER,
+              "followup": {"type": "integer", "minimum": 0, "maximum": 3},
+              "followup_step": {"type": "string", "maxLength": 40},
               "alternatives": {"type": "array", "items": OBJECT, "minItems": 1, "maxItems": 4}},
              ("bot_id", "game_id", "decision_id", "alternatives")),
         Tool("run_trial", "Compare a candidate and a saved ruleset against the same opponent.",
@@ -393,7 +395,13 @@ class Server:
             return read_training(self.tournament, training_id), filters
         return self.tournament.read_round(round_number), filters
 
-    def compare_lines(self, *, bot_id, game_id, decision_id, alternatives, round_number=None, training_id=None):
+    def compare_lines(self, *, bot_id, game_id, decision_id, alternatives, round_number=None, training_id=None,
+                      followup=0, followup_step=None):
+        if type(followup) is not int or not 0 <= followup <= 3:
+            raise ValueError("followup must be between 0 and 3 decisions")
+        if followup_step is not None and (not followup or not isinstance(followup_step, str)
+                                          or not 1 <= len(followup_step) <= 40):
+            raise ValueError("Use followup_step with a positive followup count")
         if not isinstance(alternatives, list) or not 1 <= len(alternatives) <= 4 or not all(isinstance(a, dict) for a in alternatives):
             raise ValueError("Envía entre una y cuatro alternativas de tipo objeto")
         archive, _ = self.trace_scope({key: value for key, value in
@@ -407,12 +415,45 @@ class Server:
             if engine_version != engine.version():
                 scope = "el entrenamiento" if training_id is not None else "la ronda"
                 raise ValueError(f"La reconstrucción requiere el mismo binario que jugó {scope}")
-            compare = [_outcome(engine(request))]
+            if followup:
+                request = {**request, "trace": True}
+            original = engine(request)
+            seat = next((item.get("seat") for item in original.get("decisions", ())
+                         if item.get("id") == decision_id), None) if followup else None
+            compare = [_outcome(original)]
+            if followup:
+                compare[0]["followup"] = _branch_followup(original, seat, decision_id, followup, followup_step)
             for choice in alternatives:
                 result = engine({**request, "override": {"decision_id": decision_id, "then": choice}})
-                compare.append({"choice": choice, "applied": result.get("override_applied", False), **_outcome(result)})
+                applied = result.get("override_applied", False)
+                evidence = {"choice": choice, "applied": applied, **_outcome(result)}
+                if followup:
+                    evidence["followup"] = _branch_followup(result, seat, decision_id, followup, followup_step) if applied else []
+                compare.append(evidence)
         return {"mode": "retrospective_original_seed", "game_id": game_id, "decision_id": decision_id,
                 "original": compare[0], "alternatives": compare[1:]}
+
+
+def _branch_followup(result, seat, anchor, count, step):
+    from .analytics import _decision
+
+    if type(seat) is not int:
+        return []
+    records = [row for row in result.get("decisions", ()) if row.get("seat") == seat
+               and type(row.get("id")) is int and row["id"] > anchor
+               and (step is None or row.get("step") == step)][:count]
+    for index, raw in enumerate(records):
+        projected = _decision(raw)
+        projected.pop("options", None)
+        if view := projected.get("observation"):
+            for field in ("battlefield", "stack"):
+                if isinstance(view.get(field), list) and len(view[field]) > 8:
+                    view[field + "_omitted"] = len(view[field]) - 8
+                    view[field] = view[field][:8]
+            for field in ("graveyard", "seen_opponent", "revealed_opponent"):
+                view.pop(field, None)
+        records[index] = projected
+    return records
 
 
 def _outcome(result):
