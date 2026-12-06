@@ -1,0 +1,82 @@
+.rules-card-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rules-link, #a4d8f3);
+  cursor: pointer;
+  font: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: .2em;
+}
+
+.rules-card-link:hover { color: var(--ink-strong, #fff); }
+
+.rules-card-link:focus-visible,
+.rules-card-preview-header button:focus-visible {
+  outline: 2px solid #a4d8f3;
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.rules-card-preview {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+  margin: 0;
+  width: min(14rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  padding: .5rem;
+  border: 1px solid var(--ink-faint, #50545a);
+  border-radius: .65rem;
+  background: var(--mat-800, #22252a);
+  box-shadow: 0 .7rem 2rem #000a;
+  color: var(--ink-strong, #fff);
+  font-size: .875rem;
+}
+
+.rules-card-preview:not(:popover-open) { display: none; }
+.rules-card-preview:popover-open { display: grid; gap: .4rem; }
+
+@supports (position-area: bottom span-right) {
+  .rules-card-preview {
+    inset: auto;
+    translate: none;
+    margin: .4rem;
+    position-area: bottom span-right;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+.rules-card-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+  padding-inline: .15rem;
+}
+
+.rules-card-preview-header button {
+  flex: none;
+  min-width: 1.65rem;
+  min-height: 1.65rem;
+  border: 1px solid var(--ink-faint, #50545a);
+  border-radius: .3rem;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.rules-card-preview-art {
+  display: block;
+  width: 100%;
+  border-radius: .45rem;
+  aspect-ratio: 0.72;
+  object-fit: contain;
+  background: #15181c;
+}
+
+.rules-card-preview-status { padding: .65rem; }

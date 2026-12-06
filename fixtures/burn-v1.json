@@ -1,0 +1,129 @@
+{
+  "id": "burn",
+  "version": "v1",
+  "archetype": "burn",
+  "rules": [
+    {
+      "id": "keep-pressure",
+      "title": "Conservar presión con dos o tres tierras",
+      "explanation": "Una mano con fuentes y Swiftspear puede atacar temprano.",
+      "decision": "mulligan",
+      "priority": 100,
+      "when": {
+        "lands_in_hand_at_least": 2,
+        "lands_in_hand_at_most": 3,
+        "hand_has": "Monastery Swiftspear"
+      },
+      "then": {
+        "type": "keep"
+      }
+    },
+    {
+      "id": "strike-lethal",
+      "title": "Cerrar con Lightning Strike",
+      "explanation": "Con el rival a tres vidas, buscar la opción de hacer el daño directo.",
+      "decision": "priority",
+      "priority": 95,
+      "when": {
+        "opponent_life_at_most": 3,
+        "stack_empty": true
+      },
+      "then": {
+        "type": "choose",
+        "card": "Lightning Strike"
+      }
+    },
+    {
+      "id": "fire-lethal",
+      "title": "Cerrar con Play with Fire",
+      "explanation": "A dos vidas, dos puntos de daño alcanzan para cerrar el juego.",
+      "decision": "priority",
+      "priority": 94,
+      "when": {
+        "opponent_life_at_most": 2,
+        "stack_empty": true
+      },
+      "then": {
+        "type": "choose",
+        "card": "Play with Fire"
+      }
+    },
+    {
+      "id": "strike-at-face",
+      "title": "Elegir rival para daño letal",
+      "explanation": "Si Lightning Strike alcanza las vidas restantes, elegir al rival entre los objetivos legales.",
+      "decision": "target",
+      "priority": 100,
+      "when": {
+        "source_card": "Lightning Strike",
+        "opponent_life_at_most": 3
+      },
+      "then": {
+        "type": "choose",
+        "player": "opponent"
+      }
+    },
+    {
+      "id": "burst-at-end",
+      "title": "Usar Burst Lightning al final del turno rival",
+      "explanation": "Si quedó maná y la pila está vacía, convertirlo en daño potencial.",
+      "decision": "priority",
+      "priority": 50,
+      "when": {
+        "your_turn": false,
+        "step": "END_TURN",
+        "stack_empty": true
+      },
+      "then": {
+        "type": "choose",
+        "card": "Burst Lightning"
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "uw-control",
+      "title": "Reconocer control UW por sus respuestas",
+      "when": {
+        "any": [
+          {
+            "opponent_has_played": {
+              "card": "Temporary Lockdown"
+            }
+          },
+          {
+            "opponent_has_played": {
+              "card": "Supreme Verdict"
+            }
+          },
+          {
+            "opponent_has_played": {
+              "card": "No More Lies"
+            }
+          },
+          {
+            "opponent_has_played": {
+              "card": "Teferi, Hero of Dominaria"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "sideboard": [
+    {
+      "id": "pressure-uw",
+      "when": {
+        "opponent_is_archetype": "uw-control"
+      },
+      "in": {
+        "Roiling Vortex": 3,
+        "Rampaging Ferocidon": 2
+      },
+      "out": {
+        "Skewer the Critics": 3,
+        "Phoenix of Ash": 2
+      }
+    }
+  ]
+}

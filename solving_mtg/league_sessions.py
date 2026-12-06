@@ -1,0 +1,397 @@
+"""Fresh Codex CLI sessions with private prompts, evidence and native event receipts."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from .league_session_mcp import AUTHOR_TOOLS, SESSION_TOOLS, SessionScope
+
+
+DSL = """
+Ruleset: {id, archetype, version, rules:[{id,title,explanation,decision,priority,when,then}],profiles:[],sideboard:[]}
+Decision: mulligan,bottom,priority,target,cards,ability,attackers,blockers,block_target,mode,yes_no,mana,amount,choice,trigger,multi_amount.
+When: all/any list of conditions, not condition, step (PRECOMBAT_MAIN,POSTCOMBAT_MAIN,BEGIN_COMBAT,DECLARE_ATTACKERS,DECLARE_BLOCKERS,END_TURN), your_turn/on_play/revolt/mana_cost_generic_only/stack_empty boolean, hand_has/source_card/opponent_is_archetype string, lands_in_hand_at_least/at_most (full names), mulligans_at_least/at_most (full names), own_life_at_most, opponent_life_at_most, opponent_hand_count_at_most, stack_top:CardFilter, battlefield_count/graveyard_count:{filter:CardFilter,at_least,at_most}, opponent_has_played/opponent_has_revealed:CardFilter, has_option:Selector.
+CardFilter: card,type,controller(self/opponent),kind,tapped,mana_value_at_least,mana_value_at_most,mana_value_parity(even/odd),power_at_least,power_at_most,toughness_at_least,toughness_at_most,keywords_all,produces_all. Selector: type,card,player,zone(hand/battlefield/graveyard/outside),controller,index,value,battlefield:CardFilter. Then: {type:choose|prefer|exclude|pass|keep|mulligan|done|decline|defer,card,player,zone,controller,value,index,battlefield,pick:first|last}; omit unused keys. For `yes_no`, use Boolean `value:true` or `value:false`, or `type:decline` for no. Always choose a legal option; unavailable choices defer. `exclude` removes the matching options for the base policy too; `pass` commits immediately. Use positive suggestions except when you can prove the entire allowed scope of a veto is harmful. Card selectors for land/spell at priority use a real card name with zone hand; do not invent a then.type or broad choose-first rule.
+Profiles: {archetype,when:{opponent_has_played:{card:"…"}}} may combine independent public evidence via all/any. Conflict means unknown. Match archetype strings precisely to opponent IDs, not labels. Sideboard: {id,title,explanation,when:{opponent_is_archetype:"ID"},in:{"Name":n},out:{"Name":n}}. Names and counts must exist in the correct registered zone. Keep size equal. Use a single applicable plan against an opponent, applied at most once. From G2 IDs are declared. A missing optional plan leaves the baseline.
+"""
+
+
+def compact_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
+def author_prompt(bot, roster, deck, round_number, *, prior=None, feedback=None, coaching=None, cost_decisions=False,
+                  cost_reductions=False, mana_affordability=False, priority_actions=False, ordered_choices=False,
+                  battlefield_power=False):
+    opponents = [entry for entry in roster if entry != bot]
+    companion = deck.get('companion')
+    companion_plan = (f'Compañero declarado: {companion}. Queda en el sideboard y se presenta como acción especial '
+                      'en priority con zone outside, pagando tres como conjuro. Protege la ventana de maná según '
+                      'presión y matchup. Conserva en el sideboard la copia de compañero y el mínimo de 80 cartas.'
+                      if companion else '')
+    handoff = ('Devuelve SOLO el JSON de ruleset.' if round_number == 1 else
+               'Devuelve SOLO un objeto JSON con ruleset_changes, deck_candidate, rationale y test_opponents. '
+               'ruleset_changes usa upsert_rules para reglas completas nuevas o reemplazadas por ID y remove_rules '
+               'para IDs que realmente eliminas. Puedes agregar profiles o sideboard como listas completas si '
+               'cambian. Omite campos sin cambios. El coordinador conserva las demás reglas, su orden e identidad. '
+               'deck_candidate es null si no propones cambios, o {main,sideboard} completos con conteos. '
+               'Diseña un ensayo de mazo con uno o dos intercambios concretos en main o sideboard cuando una revisión '
+               'identifique una alternativa Pioneer con un rol claro. Conserva el núcleo del arquetipo. '
+               'Puedes ensayar un cambio acotado en la base de maná si se apoya en una hipótesis de consistencia. '
+               'Si dejas deck_candidate en null, explica qué hipótesis revisaste. El coordinador ensaya por separado reglas '
+               'y cambios de lista. test_opponents es una lista de uno o dos IDs rivales donde probar primero. '
+               'Propón determinantes observables para separar la ejecución defectuosa de una carta débil. '
+               'Indica en rationale las decisiones y números del feedback que justifican cada hipótesis.')
+    evidence_tools = (f'Usa el MCP league_evidence limitado a tu bot en la ronda {round_number - 1} cerrada. '
+                      'Filtra decision_matchup_stats por rival y toma el decision_row_id de una decisión con muestra suficiente. '
+                      'Con sample_decision_evidence elige uno a tres juegos o BO3 por resultado y compara una derrota con '
+                      'una victoria donde exista la misma decisión. Usa unit:"game" para una hipótesis sobre el juego o '
+                      'unit:"match" para una hipótesis de BO3. Revisa las anclas juntas con read_game_batch o abre una sola '
+                      'con read_game. Usa compact_game_history para reconstruir la secuencia y read_frozen_ruleset con rule_id '
+                      'para leer la regla exacta. Si observas una fricción '
+                      'del motor, DSL, reglas, MCP o replay, llama report_tournament_feedback y cita el juego. '
+                      'Para evaluar la base de maná usa query_matches con turn:3 y mana_cost:"{2}{B}". Agrupa por '
+                      'rival, play/draw o número de tierras y revisa la cobertura antes de interpretar las tasas. '
+                      'Separa robar pocas tierras, entrar girado y no tener los colores a tiempo. Si hay una '
+                      'alternativa, usa run_manabase_trial con el mismo seed, las mismas reglas y un intercambio '
+                      'concreto. Incluye el matchup que motiva el cambio. Considera la consistencia, la función '
+                      'de cada tierra y el resultado BO3 por separado. Una muestra chica sirve para priorizar.'
+                      if prior is not None else '')
+    costs_dsl = """
+Decisiones con costes: CardFilter también admite token:boolean, ward:boolean y ward_cost:{kind,amount?,mana?}. Selector y Then también admiten additional_cost y choice_cost con esa forma. `when.choice_context` admite `reason` (ward, spell_cost, effect), `stage` (offer, select_cards, select_alternative), `source_controller` (self, opponent), `affected_card` (hechizo o fuente que Ward contrarrestaría) y `cost`. `when.source_card` identifica la carta que originó la decisión. Costes: discard, sacrifice, pay_life, collect_evidence y mana. Consulta cartas en mesa y opciones legales para distinguir un pago que agrava la posición de uno que conviene.
+Antes del removal, comprueba si solo quedan objetivos con Ward. Considera un edicto que no hace objetivo a la criatura o esperar otra ventana, con excepción explícita para la amenaza urgente. Frente al disparo de Ward, decide si pagar con riesgo inmediato, carta que se pierde si declinas y cartas realmente prescindibles en mano. Un descarte puede ser útil si habilita tu propio plan de cementerio. Si vas a pagar, escribe la regla de selección también. Ante Sheoldred's Edict o Momentum Breaker, conserva la pieza que habilita tu plan, y prioriza como sacrificio una ficha o recurso reemplazable cuando sea una opción legal. Ten en cuenta el tipo que exige el efecto, daño disponible, bloqueo, valor futuro y redundancia. No supongas que un coste ofrecido después de lanzar el hechizo aún se puede evitar pasando prioridad.
+Para elegir una carta propia de la mano, Selector y Then también admiten card_type (por ejemplo Land), legendary, same_name_on_battlefield_at_least/at_most y same_name_on_battlefield_targeted_by_opponent. El conteo compara el nombre exacto de la carta ofrecida con los permanentes que controlas. La señal de objetivo mira objetos públicos actualmente apuntados; para anticipar una amenaza que todavía no está en la pila usa la mesa pública, maná, cartas vistas y contexto de matchup. Escribe una excepción que conserve el respaldo legendario cuando la primera copia esté amenazada. Una copia no legendaria puede agregar maná, y una tierra legendaria con Channel todavía puede tener valor. Evita una regla universal que descarte por nombre repetido.
+Las rondas archivadas con un motor anterior pueden tener las decisiones y sus opciones sin este metadato. El motor candidato se usa para los ensayos nuevos.
+""" if cost_decisions else ''
+    if cost_reductions:
+        costs_dsl += """
+Reducciones opcionales: `when.choice_context` acepta `stage:"select_amount"`, `offered_card:"Card"` y `cost:{kind:"exile"}`. Una opción de cantidad modela su ahorro y el exceso. En `then.choice_cost` usa `{kind:"exile",reduction:{redundant_cards_at_most:0,generic_saved_at_least:1}}` para elegir una cantidad con ahorro y sin excedentes. También están disponibles `announced_x`, `generic_before_at_least`, `generic_before_at_most`, `max_useful_exiles_at_least` y `generic_saved_at_most` dentro de `reduction`. La opción 0 permite conservar cartas y pagar maná. Escribe por separado la regla que decide cuánto exiliar y la regla que elige cada carta.
+"""
+    if mana_affordability:
+        costs_dsl += """
+Al anunciar X, `when.announcing_x:true` identifica el prompt. Los selectores de opciones admiten `mana_affordable` y `mana_affordable_without_reduction`. Prueba cantidades pagables y decide cuántas cartas vale la pena gastar con la regla posterior. Cuando un cálculo es incierto, el motor omite la señal. Para el estímulo, consulta `when.has_option:{type:"yes",mana_affordable:false}` y declina si pagar es inviable.
+Strategic Betrayal usa `when.source_card:"Strategic Betrayal"` y `when.choice_context:{reason:"effect",stage:"select_cards",source_controller:"opponent",cost:{kind:"exile",amount:1}}` para la criatura propia que exilias. El cementerio se exilia automáticamente. Prioriza entre las criaturas ofrecidas según su valor en mesa, incluyendo fichas que puedas reemplazar.
+"""
+    if priority_actions:
+        costs_dsl += """
+En prioridad, `when.has_option` y `then` admiten `action_kind`: `play_land`, `channel`, `cast_spell` o `activate_ability`. Si una carta utility puede jugarse como tierra o con Canalizar, añade el mismo action_kind a la condición y a lo que eliges. Usa las opciones concretas del motor en cada ventana.
+"""
+    if ordered_choices:
+        costs_dsl += """
+Para selecciones sucesivas consulta `observation.selection`. En el enderezado de Teferi, `when.selection:{kind:"untap_permanents",selected_count_at_least:1,selected_count_at_most:1}` distingue la segunda selección. Prioriza una tierra propia con el color necesario o `then:{type:"decline"}` si conviene terminar. Las opciones del motor distinguen permanentes aunque compartan nombre.
+Al nombrar una carta, por ejemplo con Petrified Hamlet, usa `when.has_option:{type:"text",value:"Mutavault"}` y `then:{type:"choose",value:"Mutavault"}`. Usa una señal pública que justifique ese nombre. Durante Ward con maná genérico, una opción sí con `mana_affordable:false` acredita que el pago es inviable.
+Usa `attacking:true` junto con `defender:{type:"player",player:"self"}` en un CardFilter para identificar criaturas que están atacándote. Considera el stack antes de gastar el removal. Si ya hay un hechizo apuntando al atacante, puede convenir esperar su resolución.
+"""
+    if battlefield_power:
+        costs_dsl += """
+`when.battlefield_power` suma la fuerza efectiva no negativa de los permanentes visibles que coincidan con `filter`. Usa límites `at_least`, `at_most` o `at_least_life_of:"self"` para compararla con vidas. Ejemplo: `{filter:{type:"Creature",controller:"opponent",attacking:true,defender:{type:"player",player:"self"}},at_least_life_of:"self"}`. Evalúa aparte bloqueadores, evasión y lo que ya apunta al atacante. Usa `stack_empty:true` si la regla debe actuar solo con la pila vacía.
+"""
+    if prior is None:
+        strategy_scope = ('Concreta prioridades y excepciones para mulligan y bottom en play/draw, secuencia de tierras/maná, '
+                          'curva, ventanas de interacción, ataques, bloqueos, triggers y conversiones de victoria. '
+                          'Responde a amenazas de cada rival y conserva el plan base ante incertidumbre. Incluye un plan '
+                          'de sideboard legal por rival. Entre 30 y 60 reglas sirven de referencia si el mazo lo justifica.')
+    else:
+        strategy_scope = ('Ordena los hallazgos por impacto y por certeza. Cambia las reglas que sostienen las hipótesis '
+                          'con mejor evidencia y que se puedan ensayar contra los rivales relevantes. Conserva '
+                          'las demás reglas y sus IDs. Si una carta parece rendir poco, revisa cómo se usó en los juegos '
+                          'con esa carta antes de proponer el reemplazo. Cuando el problema sea el rol de la carta, compara '
+                          'una alternativa funcional contra el mismo rival congelado. Revisa qué planes de sideboard '
+                          'afecta el cambio. Explica qué medirías para separar la calidad de la carta de su ejecución.')
+    identity = (f'La estrategia lleva id y archetype exactamente {bot!r} y version exactamente \'r{round_number}\'. '
+                if prior is None else '')
+    coaching_context = (
+        'Auditoría del trabajo de autor de la ronda anterior: ' + compact_json(coaching) + '\n'
+        'Identifica en rationale qué recomendación seguiste y qué evidencia cambió tu criterio. '
+        'Contrasta el experimento sugerido con la última ronda antes de adoptarlo.\n'
+        if coaching else ''
+    )
+    return f"""Eres el autor aislado de la estrategia {bot} para la ronda manual {round_number} de un torneo Pioneer de bots de rulesets. El motor juega. Diseña una estrategia fuerte, coherente y reutilizable para este arquetipo.
+Juegas contra estos arquetipos (sus IDs son literales del motor): {compact_json(opponents)}. G1 empieza a ciegas. El bot puede inferir por cartas públicas. G2 y siguientes conocen el arquetipo al hacer sideboard y mulligan. Mantén privado el contexto: usa solo este briefing y evidencia que se te entrega, no leas listas/archivos de rivales ni configuración. No llames herramientas externas.
+Tu lista registrada: {compact_json(deck)}
+{companion_plan}
+Reglas aprobadas anteriores: {compact_json(prior) if prior else 'Primera propuesta'}
+Feedback del juez y ensayos que puedes usar: {compact_json(feedback) if feedback else 'Sin revisión previa'}
+{coaching_context}
+{evidence_tools}
+
+{strategy_scope} Una regla situacional útil puede mencionar una carta legal que hoy no juegas. Usa IDs semánticos estables, títulos breves y explicaciones verificables en español. Revisa si la regla que juega una carta explica el resultado que observaste. Si una opción no es inequívoca, especifica pick first. No inventes campos.
+
+{DSL}
+{costs_dsl}
+
+{handoff} {identity}Sin prólogo. Si usas un bloque de código, contiene un solo objeto JSON. No intentes iniciar el torneo ni editar archivos compartidos. El coordinador prueba las dos versiones con el motor y semillas independientes antes de publicar.
+"""
+
+
+def decode_object(text):
+    stripped = text.strip()
+    block = re.fullmatch(r'```(?:json)?\s*([\s\S]+?)\s*```', stripped)
+    value = json.loads(block[1] if block else stripped)
+    if not isinstance(value, dict):
+        raise ValueError('proposal needs a JSON object')
+    return value
+
+
+def normalize_decision_values(ruleset):
+    def boolean_value(selector):
+        if not isinstance(selector, dict) or not isinstance(value := selector.get('value'), str):
+            return
+        alias = value.casefold()
+        if alias in ('yes', 'true', 'no', 'false'):
+            selector['value'] = alias in ('yes', 'true')
+
+    def normalize_condition(when):
+        if not isinstance(when, dict):
+            return
+        boolean_value(when.get('has_option'))
+        normalize_condition(when.get('not'))
+        for key in ('all', 'any'):
+            for condition in when.get(key) or []:
+                normalize_condition(condition)
+
+    result = deepcopy(ruleset)
+    for rule in result['rules']:
+        if rule.get('decision') == 'yes_no':
+            boolean_value(rule.get('then'))
+            normalize_condition(rule.get('when'))
+    return result
+
+
+def _expand_ruleset_changes(prior, changes, round_number):
+    if prior is None:
+        raise ValueError('ruleset changes require a frozen prior strategy')
+    if not isinstance(changes, dict) or changes.keys() - {'upsert_rules', 'remove_rules', 'profiles', 'sideboard'}:
+        raise ValueError('unexpected fields in ruleset_changes')
+    upserts, removed = changes.get('upsert_rules', []), changes.get('remove_rules', [])
+    if not isinstance(upserts, list) or not all(
+        isinstance(rule, dict) and isinstance(rule.get('id'), str) and rule['id'].strip() for rule in upserts
+    ):
+        raise ValueError('upsert_rules requires complete rules with IDs')
+    if not isinstance(removed, list) or not all(isinstance(rule_id, str) and rule_id.strip() for rule_id in removed):
+        raise ValueError('remove_rules requires a list of rule IDs')
+    old_rules = {rule['id']: rule for rule in prior['rules']}
+    new_rules = {rule['id']: rule for rule in upserts}
+    if len(new_rules) != len(upserts) or len(set(removed)) != len(removed):
+        raise ValueError('rule IDs must be unique within each edit list')
+    for rule_id in removed:
+        if rule_id in new_rules or rule_id not in old_rules:
+            raise ValueError(f'cannot remove rule {rule_id!r} from the frozen strategy')
+        del old_rules[rule_id]
+    old_rules.update(new_rules)
+    value = {**prior, 'version': f'r{round_number}', 'rules': list(old_rules.values())}
+    for field in ('profiles', 'sideboard'):
+        if field in changes:
+            if not isinstance(changes[field], list):
+                raise ValueError(f'{field} must be an array')
+            value[field] = changes[field]
+    return value
+
+
+def decode_proposal(text, bot, round_number, *, prior=None):
+    value = decode_object(text)
+    if 'ruleset_changes' in value:
+        if 'ruleset' in value:
+            raise ValueError('submit one format for a strategy revision')
+        value = _expand_ruleset_changes(prior, value['ruleset_changes'], round_number)
+    else:
+        value = value.get('ruleset', value)
+    if not isinstance(value, dict) or (value.get('id'), value.get('archetype'), value.get('version')) != (
+        bot, bot, f'r{round_number}',
+    ):
+        raise ValueError('proposal identity does not match the assigned seat and round')
+    if not isinstance(value.get('rules'), list):
+        raise ValueError('proposal needs a rules array')
+    return normalize_decision_values(value)
+
+
+def launch_command(binary, output, model='gpt-6.2-sol', effort='medium', *, scope=None):
+    command = [binary, 'exec', '--strict-config', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
+               '--sandbox', 'read-only', '--disable', 'shell_tool', '--disable', 'apps',
+               '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '-c', 'web_search="disabled"',
+               '--model', model, '-c', f'model_reasoning_effort="{effort}"']
+    if scope is not None:
+        enabled = AUTHOR_TOOLS if scope.reporter == f'author:{scope.bot}' and scope.opponent_bot_id is None else SESSION_TOOLS
+        config = {'command': sys.executable, 'cwd': str(Path(__file__).resolve().parents[1]),
+                  'args': ['-B', '-m', 'solving_mtg.league_session_mcp', *scope.cli_args()],
+                  'enabled_tools': enabled, 'required': True, 'default_tools_approval_mode': 'approve'}
+        for key, value in config.items():
+            command.extend(['-c', f'mcp_servers.league_evidence.{key}={json.dumps(value, ensure_ascii=False)}'])
+    return [*command, '--json', '-o', str(output), '-']
+
+
+def write_private(path, contents):
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
+        file.write(contents)
+
+
+def run_session(directory, prompt, *, binary='codex', model='gpt-6.2-sol', effort='medium', timeout=720,
+                attachments=None, scope=None):
+    directory = directory.resolve()
+    directory.mkdir(mode=0o700, parents=True)
+    prompt_file = directory / 'prompt.md'
+    output = directory / 'reply.txt'
+    write_private(prompt_file, prompt)
+    for name, contents in (attachments or {}).items():
+        if Path(name).name != name:
+            raise ValueError('session attachment must be a local filename')
+        write_private(directory / name, contents)
+    events, diagnostics = directory / 'native.jsonl', directory / 'stderr.log'
+    write_private(events, '')
+    write_private(diagnostics, '')
+    with events.open('ab') as stdout, diagnostics.open('ab') as stderr:
+        result = subprocess.run(launch_command(binary, output, model, effort, scope=scope), input=prompt.encode(),
+                                cwd=directory, stdout=stdout, stderr=stderr, umask=0o077, timeout=timeout)
+    if result.returncode or not output.is_file():
+        raise RuntimeError(f'Codex session did not return a result (exit {result.returncode})')
+    return output
+
+
+def _matchup_feedback(directory, bot, number, rivals, attempt):
+    evidence = []
+    for rival in rivals:
+        path = directory / 'matchups' / rival / f'attempt-{attempt:02}' / 'review.json'
+        if not path.is_file():
+            raise ValueError(f'The most recent round is missing independent review for {bot} against {rival}')
+        review = json.loads(path.read_text(encoding='utf-8'))
+        if (review.get('bot_id'), review.get('round'), review.get('opponent_id')) != (bot, number, rival):
+            raise ValueError(f'Review identity differs from the assignment for {bot} against {rival}')
+        evidence.append({key: review[key] for key in ('opponent_id', 'reviewed_matches', 'reviewed_games',
+                        'sample_eligible', 'sample_shortfall', 'findings', 'observations', 'proposals',
+                        'supplemental_games', 'unverified_supplemental_games') if key in review})
+    return evidence
+
+
+def learning_context(run, bot, round_number, judge_attempt, *, rivals=None):
+    rounds = []
+    for number in range(1, round_number):
+        directory = run / 'judges' / f'r{number}' / bot
+        if number == round_number - 1 and rivals is not None:
+            current = {'round': number, 'by_matchup': _matchup_feedback(directory, bot, number, rivals, judge_attempt)}
+            broad = directory / f'attempt-{judge_attempt:02}' / 'review.json'
+            if broad.is_file():
+                report = json.loads(broad.read_text(encoding='utf-8'))
+                current['cross_matchup_observations'] = [finding for finding in report.get('findings', [])
+                    if finding.get('severity') in ('blunder', 'tooling')][:4]
+            rounds.append(current)
+            continue
+        reviews = sorted(directory.glob('attempt-*/review.json'))
+        trials = sorted((run / 'authors' / f'r{number + 1}' / bot).glob('attempt-*/trial.json'))
+        past = {'round': number}
+        if reviews:
+            latest = directory / f'attempt-{judge_attempt:02}' / 'review.json' if number == round_number - 1 else reviews[-1]
+            review = json.loads(latest.read_text())
+            past.update(reviewed_matches=review.get('reviewed_matches', []), proposals=review.get('proposals', [])[:5])
+        elif number == round_number - 1:
+            raise ValueError('The most recent round is missing its independent review')
+        if number == round_number - 1:
+            past['findings'] = review.get('findings', [])
+        elif trials:
+            trial = json.loads(trials[-1].read_text())
+            past['test_results'] = {arm: [{'opponent': report['opponent_bot_id'],
+                                          'delta': report['comparison']['delta_win_rate'],
+                                          'sample': report['comparison']['paired_matches_per_arm']}
+                                         for report in reports] for arm, reports in trial.get('arms', {}).items()}
+            past['staging_recommendation'] = trial.get('recommended')
+        if len(past) > 1:
+            rounds.append(past)
+    return rounds
+
+
+def coaching_feedback(run, bot, round_number):
+    directory = run / 'coaches' / f'r{round_number - 1}' / bot
+    for artifact in sorted(directory.glob('attempt-*/audit.json'), reverse=True):
+        report = json.loads(artifact.read_bytes())
+        if (report.get('bot_id'), report.get('round')) != (bot, round_number - 1):
+            raise ValueError(f'Coaching audit identity differs from the assigned author {bot}')
+        return {key: report[key] for key in ('prompt_changes', 'analysis_changes', 'test_next')}
+    return None
+
+
+def initial_author(run, bot, roster, round_number, attempt, previous=None, judge_attempt=1,
+                   cost_decisions=False, matchup_feedback=False, cost_reductions=False, mana_affordability=False,
+                   priority_actions=False, ordered_choices=False, battlefield_power=False):
+    if previous:
+        deck = previous['settings']['decks'][bot]
+        prior = previous['rulesets'][bot]
+        rivals = [entry for entry in roster if entry != bot] if matchup_feedback else None
+        feedback = learning_context(run, bot, round_number, judge_attempt, rivals=rivals)
+        coaching = run / 'authors' / f'r{round_number}' / bot / 'coordinator-feedback.json'
+        if coaching.is_file():
+            feedback.append({'coordinator_feedback': json.loads(coaching.read_text(encoding='utf-8'))})
+    else:
+        deck = json.loads((run / 'decks' / f'{bot}.json').read_text())
+        prior = feedback = None
+    output = run_session(run / 'authors' / f'r{round_number}' / bot / f'attempt-{attempt:02}',
+                         author_prompt(bot, roster, deck, round_number, prior=prior, feedback=feedback,
+                                       coaching=coaching_feedback(run, bot, round_number) if previous else None,
+                                       cost_decisions=cost_decisions, cost_reductions=cost_reductions,
+                                       mana_affordability=mana_affordability, priority_actions=priority_actions,
+                                       ordered_choices=ordered_choices, battlefield_power=battlefield_power),
+                         scope=SessionScope(run, bot, round_number - 1, f'author:{bot}') if previous else None)
+    reply = output.read_text()
+    value = decode_proposal(reply, bot, round_number, prior=prior)
+    write_private(output.with_name('ruleset.json'), json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+    if previous:
+        envelope = decode_object(reply)
+        envelope['ruleset'] = value
+        write_private(output.with_name('proposal.json'), json.dumps(envelope, ensure_ascii=False, indent=2) + '\n')
+    return len(value['rules'])
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--run', required=True, type=Path)
+    parser.add_argument('--attempt', type=int, default=1)
+    parser.add_argument('--round', type=int, default=1)
+    parser.add_argument('--judge-attempt', type=int, default=1)
+    parser.add_argument('--cost-decisions', action='store_true', help='Include the DSL for typed cost choices on the prepared engine')
+    parser.add_argument('--matchup-feedback', action='store_true', help='Read completed independent reviews for each rival')
+    parser.add_argument('--cost-reductions', action='store_true', help='Include the DSL for optional reductions from exile')
+    parser.add_argument('--mana-affordability', action='store_true',
+                        help='Include payable X and kicker, plus exiling under Strategic Betrayal')
+    parser.add_argument('--priority-actions', action='store_true', help='Include selectors for the actual action in priority')
+    parser.add_argument('--ordered-choices', action='store_true',
+                        help='Include ordered selections, card names and unaffordable Ward in the strategy brief')
+    parser.add_argument('--battlefield-power', action='store_true',
+                        help='Include the DSL condition for total filtered battlefield power')
+    parser.add_argument('--workers', type=int, choices=range(1, 9), default=4)
+    parser.add_argument('--bot', action='append')
+    args = parser.parse_args()
+    roster = [item['id'] for item in json.loads((args.run / 'roster.json').read_text())]
+    bots = args.bot or roster
+    if len(set(bots)) != len(bots) or set(bots) - set(roster):
+        parser.error('Select distinct registered bot IDs')
+    if args.round < 1:
+        parser.error('Select a positive round number')
+    if args.round > 1:
+        from .tournament import Tournament
+        previous = Tournament(args.run).read_round(args.round - 1)
+    else:
+        previous = None
+    failed = False
+    with ThreadPoolExecutor(max_workers=args.workers) as executor:
+        jobs = {executor.submit(initial_author, args.run, bot, roster, args.round, args.attempt,
+                                previous=previous, judge_attempt=args.judge_attempt, cost_decisions=args.cost_decisions,
+                                matchup_feedback=args.matchup_feedback, cost_reductions=args.cost_reductions,
+                                mana_affordability=args.mana_affordability,
+                                priority_actions=args.priority_actions, ordered_choices=args.ordered_choices,
+                                battlefield_power=args.battlefield_power): bot for bot in bots}
+        for job in as_completed(jobs):
+            try:
+                print(compact_json({'bot': jobs[job], 'rules': job.result()}), flush=True)
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+                failed = True
+                print(compact_json({'bot': jobs[job], 'error': type(error).__name__}), flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

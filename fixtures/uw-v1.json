@@ -1,0 +1,148 @@
+{
+  "id": "uw",
+  "version": "v1",
+  "archetype": "uw-control",
+  "rules": [
+    {
+      "id": "keep-interaction",
+      "title": "Conservar tierras e interacción temprana",
+      "explanation": "Una mano con dos a cuatro tierras y Get Lost puede contestar presión.",
+      "decision": "mulligan",
+      "priority": 100,
+      "when": {
+        "lands_in_hand_at_least": 2,
+        "lands_in_hand_at_most": 4,
+        "hand_has": "Get Lost"
+      },
+      "then": {
+        "type": "keep"
+      }
+    },
+    {
+      "id": "deny-creature",
+      "title": "Contrarrestar criaturas con No More Lies",
+      "explanation": "Responder a un hechizo de criatura de la pila cuando No More Lies se pueda lanzar.",
+      "decision": "priority",
+      "priority": 95,
+      "when": {
+        "stack_top": {
+          "controller": "opponent",
+          "type": "Creature"
+        }
+      },
+      "then": {
+        "type": "choose",
+        "card": "No More Lies"
+      }
+    },
+    {
+      "id": "lockdown-two",
+      "title": "Limpiar dos amenazas pequeñas",
+      "explanation": "Temporary Lockdown gana valor contra dos criaturas de coste dos o menos.",
+      "decision": "priority",
+      "priority": 90,
+      "when": {
+        "your_turn": true,
+        "stack_empty": true,
+        "battlefield_count": {
+          "filter": {
+            "controller": "opponent",
+            "type": "Creature",
+            "mana_value_at_most": 2
+          },
+          "at_least": 2
+        }
+      },
+      "then": {
+        "type": "choose",
+        "card": "Temporary Lockdown"
+      }
+    },
+    {
+      "id": "verdict-three",
+      "title": "Limpiar una mesa que se acumuló",
+      "explanation": "Supreme Verdict busca tres criaturas rivales o más.",
+      "decision": "priority",
+      "priority": 88,
+      "when": {
+        "your_turn": true,
+        "stack_empty": true,
+        "battlefield_count": {
+          "filter": {
+            "controller": "opponent",
+            "type": "Creature"
+          },
+          "at_least": 3
+        }
+      },
+      "then": {
+        "type": "choose",
+        "card": "Supreme Verdict"
+      }
+    },
+    {
+      "id": "consult-end",
+      "title": "Usar maná que quedó al final del turno",
+      "explanation": "Robar al final del turno rival preserva la posibilidad de responder antes.",
+      "decision": "priority",
+      "priority": 45,
+      "when": {
+        "your_turn": false,
+        "step": "END_TURN",
+        "stack_empty": true
+      },
+      "then": {
+        "type": "choose",
+        "card": "Consult the Star Charts"
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "burn",
+      "title": "Reconocer plan de daño directo",
+      "when": {
+        "any": [
+          {
+            "opponent_has_played": {
+              "card": "Ghitu Lavarunner"
+            }
+          },
+          {
+            "opponent_has_played": {
+              "card": "Eidolon of the Great Revel"
+            }
+          },
+          {
+            "opponent_has_played": {
+              "card": "Skewer the Critics"
+            }
+          },
+          {
+            "opponent_has_played": {
+              "card": "Stoke the Flames"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "sideboard": [
+    {
+      "id": "survive-burn",
+      "when": {
+        "opponent_is_archetype": "burn"
+      },
+      "in": {
+        "Change the Equation": 2,
+        "Knockout Blow": 2,
+        "Beza, the Bounding Spring": 1
+      },
+      "out": {
+        "Dovin's Veto": 2,
+        "Three Steps Ahead": 1,
+        "The Wandering Emperor": 2
+      }
+    }
+  ]
+}

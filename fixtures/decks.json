@@ -1,0 +1,63 @@
+{
+  "burn": {
+    "main": {
+      "Monastery Swiftspear": 4,
+      "Ghitu Lavarunner": 4,
+      "Kumano Faces Kakkazan": 4,
+      "Eidolon of the Great Revel": 2,
+      "Phoenix of Ash": 4,
+      "Burst Lightning": 4,
+      "Lightning Strike": 4,
+      "Play with Fire": 4,
+      "Skewer the Critics": 4,
+      "Stoke the Flames": 2,
+      "Light Up the Stage": 4,
+      "Mountain": 20
+    },
+    "sideboard": {
+      "Roiling Vortex": 3,
+      "Skullcrack": 3,
+      "Rending Volley": 3,
+      "Rampaging Ferocidon": 2,
+      "Abrade": 2,
+      "Unlicensed Hearse": 2
+    }
+  },
+  "uw": {
+    "main": {
+      "Beza, the Bounding Spring": 3,
+      "Consult the Star Charts": 4,
+      "Get Lost": 4,
+      "Dovin's Veto": 2,
+      "Eiganjo, Seat of the Empire": 1,
+      "Deserted Beach": 3,
+      "Floodfarm Verge": 4,
+      "Fountainport": 1,
+      "Hallowed Fountain": 4,
+      "Hall of Storm Giants": 1,
+      "Meticulous Archive": 2,
+      "Island": 2,
+      "March of Otherworldly Light": 4,
+      "No More Lies": 4,
+      "Otawara, Soaring City": 1,
+      "Petrified Hamlet": 2,
+      "Restless Anchorage": 2,
+      "Teferi, Hero of Dominaria": 3,
+      "Temporary Lockdown": 4,
+      "The Wandering Emperor": 3,
+      "Three Steps Ahead": 1,
+      "Plains": 3,
+      "Supreme Verdict": 2
+    },
+    "sideboard": {
+      "Beza, the Bounding Spring": 1,
+      "Change the Equation": 2,
+      "Dovin's Veto": 1,
+      "High Noon": 2,
+      "Knockout Blow": 2,
+      "Rest in Peace": 3,
+      "Mystical Dispute": 2,
+      "Narset, Parter of Veils": 2
+    }
+  }
+}

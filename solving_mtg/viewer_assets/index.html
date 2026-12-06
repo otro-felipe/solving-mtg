@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Solving MTG · Visor de partidas</title>
+    <link rel="stylesheet" href="/viewer.css" />
+    <script defer src="/viewer.js"></script>
+  </head>
+  <body>
+    <header class="mast">
+      <span>Solving MTG</span><span class="edition">Pioneer</span>
+    </header>
+    <main>
+      <div class="heading">
+        <h1 id="title">Partidas</h1>
+        <div class="replay-links">
+          <p id="result"></p>
+          <a id="playmat-link" href="#" hidden>Abrir evaluador en Playmat</a>
+        </div>
+      </div>
+      <div class="controls">
+        <label>Ronda<select id="round"></select></label>
+        <label>Partida y juego<select id="game"></select></label>
+        <label>Perspectiva<select id="seat"></select></label>
+      </div>
+      <p id="status" role="status" hidden></p>
+      <div id="review" hidden>
+        <div class="navigator">
+          <button id="previous" type="button" aria-label="Decisión anterior">
+            ←
+          </button>
+          <label for="position" id="step">Decisión</label>
+          <input
+            id="position"
+            type="range"
+            min="0"
+            value="0"
+            aria-label="Posición en las decisiones"
+          />
+          <button id="next" type="button" aria-label="Decisión siguiente">
+            →
+          </button>
+          <select id="turn" aria-label="Ir a turno"></select>
+        </div>
+        <div class="review-grid">
+          <div
+            class="tabletop"
+            aria-label="Mesa registrada antes de la decisión"
+          >
+            <section class="side other">
+              <div class="side-label">
+                <h2 id="opponent"></h2>
+                <span id="opp-life" class="life"></span>
+              </div>
+              <div class="cards" id="opp-board"></div>
+            </section>
+            <section class="stack">
+              <h2>Pila</h2>
+              <div id="stack" class="cards"></div>
+            </section>
+            <section class="side own">
+              <div class="side-label">
+                <h2 id="self"></h2>
+                <span id="own-life" class="life"></span>
+              </div>
+              <div class="cards" id="own-board"></div>
+            </section>
+            <section class="hand">
+              <h2>Mano visible</h2>
+              <div id="hand" class="cards"></div>
+            </section>
+          </div>
+          <aside class="inspector">
+            <div class="decision">
+              <p id="phase" class="phase"></p>
+              <h2 id="choice"></h2>
+              <p id="rule" class="rule"></p>
+            </div>
+            <div class="detail">
+              <h3>Opciones ofrecidas</h3>
+              <ul id="choices"></ul>
+            </div>
+            <details class="detail">
+              <summary>Mano inicial y sideboard</summary>
+              <p id="opening"></p>
+              <p id="sideboard"></p>
+            </details>
+          </aside>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

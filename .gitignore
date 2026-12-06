@@ -1,0 +1,28 @@
+# Motores compilados, corridas y replays locales
+/.build/
+/runs/
+/engine/target/
+*.playmat-replay.zip
+*.log
+*.jsonl
+*.sqlite
+*.sqlite3
+*.sqlite*-wal
+*.sqlite*-shm
+
+# Dependencias y cachés
+node_modules
+.vite-cache/
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.DS_Store
+
+# Configuración local
+.env
+.env.*
+!.env.example

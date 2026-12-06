@@ -1,0 +1,143 @@
+.ruleset-accordion { display: grid; gap: 0.5rem; }
+
+.ruleset-category {
+  background: var(--mat-900);
+  border: 1px solid var(--ink-faint);
+  border-radius: 0.55rem;
+  min-width: 0;
+}
+
+.ruleset-category > summary {
+  align-items: center;
+  cursor: pointer;
+  display: grid;
+  gap: 0.65rem;
+  grid-template-columns: 1fr auto auto;
+  list-style: none;
+  padding: 0.65rem 0.85rem;
+}
+
+.ruleset-category > summary::-webkit-details-marker { display: none; }
+.ruleset-category > summary > strong { color: var(--ink-strong); font-size: 1.05rem; }
+.ruleset-category > summary > span { color: var(--ink-soft); font-size: 0.82rem; }
+.ruleset-category > summary > i {
+  border-bottom: 2px solid currentColor;
+  border-right: 2px solid currentColor;
+  height: 0.45rem;
+  margin-inline: 0.2rem;
+  rotate: 45deg;
+  width: 0.45rem;
+}
+.ruleset-category[open] > summary { border-bottom: 1px solid var(--ink-faint); }
+.ruleset-category[open] > summary > i { rotate: 225deg; }
+
+.ruleset-category-body { display: grid; gap: 0.7rem; padding: 0.65rem; }
+.ruleset-cards { display: grid; gap: 0.55rem; min-width: 0; }
+
+.ruleset-card {
+  --rule-accent: #a7c9ef;
+  background: color-mix(in srgb, var(--rule-accent) 5%, var(--mat-800));
+  border: 1px solid color-mix(in srgb, var(--rule-accent) 22%, transparent);
+  border-inline-start: 3px solid var(--rule-accent);
+  border-radius: 0.45rem;
+  min-width: 0;
+  padding: 0.65rem 0.7rem;
+}
+.ruleset-card[data-action='keep'], .ruleset-card[data-action='mulligan'] { --rule-accent: #a0d3ac; }
+.ruleset-card[data-action='exclude'] { --rule-accent: #f3b482; }
+.ruleset-card[data-kind='profiles'] { --rule-accent: #c4b6ed; }
+.ruleset-card[data-kind='sideboard'] { --rule-accent: #7ecfc7; }
+
+.ruleset-card-heading {
+  align-items: flex-start;
+  display: flex;
+  gap: 0.55rem;
+  justify-content: space-between;
+  margin-bottom: 0.45rem;
+}
+.ruleset-card-heading > div { min-width: 0; }
+.ruleset-card-heading strong { color: var(--ink-strong); display: block; line-height: 1.25; }
+.ruleset-card-heading span { color: var(--rule-accent); display: block; font-size: 0.77rem; margin-top: 0.2rem; }
+
+.ruleset-card-content { display: grid; gap: 0.45rem; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.9fr) minmax(0, 1fr); }
+.ruleset-card-content > div {
+  background: color-mix(in srgb, var(--rule-accent) 7%, var(--mat-900));
+  border-radius: 0.32rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 0.45rem 0.55rem;
+}
+.ruleset-card-content > div > strong, .ruleset-card-counts > strong { color: var(--rule-accent); display: block; font-size: 0.8rem; margin-bottom: 0.22rem; }
+.ruleset-card-content > div > p, .ruleset-card-content li { font-size: 0.87rem; line-height: 1.38; }
+.ruleset-card-content button { line-height: inherit; }
+.ruleset-card-content > div.ruleset-action { background: color-mix(in srgb, var(--rule-accent) 13%, var(--mat-900)); }
+.ruleset-action p { color: var(--ink-strong); font-weight: 600; }
+.ruleset-card[data-kind='profiles'] .ruleset-card-content { grid-template-columns: minmax(0, 1fr); }
+.ruleset-card[data-kind='sideboard'] .ruleset-card-content { grid-template-columns: minmax(0, 0.9fr) minmax(0, 2.1fr); }
+
+.ruleset-conditions, .ruleset-conditions ul, .ruleset-card-counts ul { margin: 0; padding-left: 1rem; }
+.ruleset-conditions > li + li { margin-top: 0.2rem; }
+.ruleset-condition-group { list-style: none; margin-left: -1rem; }
+.ruleset-condition-group > strong { font-size: 0.8rem; }
+.ruleset-condition-group > ul { margin: 0.22rem 0 0.35rem; }
+.ruleset-condition-group > ul > li { margin-bottom: 0.2rem; }
+.ruleset-condition-group > ul > li > .ruleset-conditions { list-style: none; padding-left: 0; }
+
+.ruleset-sideboard-lists { display: grid; gap: 0.5rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ruleset-card-counts ul { list-style: none; padding: 0; }
+.ruleset-card-counts li { display: grid; gap: 0.4rem; grid-template-columns: auto 1fr; }
+.ruleset-card-counts li > span { color: var(--ink-soft); }
+.ruleset-profiles > h3 { font-size: 1rem; margin-bottom: 0.42rem; }
+.ruleset-empty { color: var(--ink-soft); padding: 0.3rem; }
+
+.ruleset-json-button, .archive-rule-list .ruleset-bot-picker button {
+  background: var(--mat-900);
+  border: 1px solid var(--ink-faint);
+  border-radius: 0.3rem;
+  cursor: pointer;
+}
+.ruleset-json-button {
+  color: var(--ink-soft);
+  flex-shrink: 0;
+  font-family: monospace;
+  min-height: 1.8rem;
+  padding: 0.05rem 0.35rem;
+}
+.ruleset-json-button:hover { color: var(--ink-strong); }
+.ruleset-technical { padding: 0.2rem 0.45rem; }
+.ruleset-technical > summary { color: var(--ink-soft); cursor: pointer; width: fit-content; }
+.ruleset-json-dialog {
+  background: var(--mat-800);
+  border: 1px solid var(--ink-faint);
+  border-radius: 0.55rem;
+  color: var(--ink-strong);
+  max-height: 85dvh;
+  padding: 0.8rem;
+  width: min(42rem, 95vw);
+}
+.ruleset-json-dialog::backdrop { background: #000a; }
+.ruleset-json-dialog > header { align-items: flex-start; display: flex; gap: 0.6rem; justify-content: space-between; }
+.ruleset-json-dialog > header h3 { font-size: 1.1rem; }
+.ruleset-json-dialog button { background: var(--mat-600); border: 1px solid var(--ink-faint); border-radius: 0.25rem; padding: 0.25rem 0.45rem; }
+.ruleset-json-dialog pre { background: var(--mat-900); max-height: 64dvh; overflow: auto; padding: 0.55rem; }
+
+.archive-agent-rules { display: grid; gap: 0.55rem; margin-top: 0.85rem; }
+.archive-agent-rules h3 { font-size: 1.2rem; }
+.ruleset-bot-picker { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.archive-rule-list .ruleset-bot-picker button { padding: 0.28rem 0.55rem; }
+.archive-rule-list .ruleset-bot-picker button[aria-pressed='true'] {
+  background: var(--mat-600);
+  border-color: var(--decision);
+  color: var(--ink-strong);
+}
+
+.tournament-change .ruleset-card { margin-top: 0.5rem; }
+.tournament-full-ruleset > .ruleset-accordion { margin-top: 0.55rem; }
+.tournament-compare .ruleset-card-content { grid-template-columns: minmax(0, 1fr); }
+
+@media (max-width: 600px) {
+  .archive-rule-list { max-height: 72dvh; padding: 0.65rem; right: 0.5rem; }
+  .ruleset-category > summary { padding: 0.55rem 0.65rem; }
+  .ruleset-category-body { padding: 0.4rem; }
+  .ruleset-card-content, .ruleset-card[data-kind='sideboard'] .ruleset-card-content { grid-template-columns: minmax(0, 1fr); }
+}

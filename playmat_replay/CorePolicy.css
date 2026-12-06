@@ -1,0 +1,51 @@
+.ruleset-core {
+  border: 1px solid #546474;
+  border-radius: .65rem;
+  background: #18222e;
+  color: var(--ink-strong, #f3f5f7);
+}
+
+.ruleset-core > summary {
+  padding: .75rem .85rem;
+  cursor: pointer;
+  list-style-position: inside;
+}
+
+.ruleset-core > summary::marker { color: #a2c3e0; }
+.ruleset-core > summary strong { margin-inline-end: .7rem; }
+
+.ruleset-core > summary code {
+  border-radius: .3rem;
+  padding: .13rem .38rem;
+  background: #233245;
+  color: #b7d5ef;
+  font-size: .75rem;
+  white-space: nowrap;
+}
+
+.ruleset-core-body {
+  padding: .15rem .85rem .85rem;
+  color: #d5e0ec;
+}
+
+.ruleset-core-body p {
+  margin: 0 0 .65rem;
+  max-width: 75ch;
+}
+
+.ruleset-core-body dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .5rem;
+  margin: 0;
+}
+
+.ruleset-core-body dl > div {
+  padding: .6rem;
+  border: 1px solid #3a4c60;
+  border-radius: .45rem;
+  background: #202c3a;
+}
+
+.ruleset-core-body dt { margin-bottom: .25rem; font-weight: 650; color: #dcecff; }
+.ruleset-core-body dd { margin: 0; font-size: .88rem; }
