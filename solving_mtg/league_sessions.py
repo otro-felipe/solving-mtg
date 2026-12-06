@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 
-from .league_repairs import collect_strategy_findings, validate_repairs
+from .league_repairs import collect_confirmed_findings, validate_repairs
 from .league_session_mcp import SessionScope
 
 
@@ -140,6 +140,8 @@ En control, decide qué compromiso público estás esperando y cuál es la últi
                     'Repara cada caso obligatorio; conserva las mejoras estratégicas opcionales aparte. '
                     'Pon los cambios mínimos de corrección en repair_ruleset_changes con el mismo formato que ruleset_changes. '
                     'Usa ruleset_changes para cambios opcionales que se aplican encima de la reparación. '
+                    'Si el motor o el DSL impiden una alternativa correcta, reporta el bloqueo con evidencia. '
+                    'La versión queda pendiente hasta que una corrección pueda reproducirse en esa posición. '
                     'Corrige el momento inicial de la acción cuando el fallo posterior ya es inevitable.')
     if prior is not None:
         evidence_tools += (' Empieza por los hallazgos obligatorios y cubre cada familia de reglas afectada. '
@@ -395,7 +397,7 @@ def initial_author(run, bot, roster, round_number, attempt, previous=None, judge
     else:
         deck = json.loads((run / 'decks' / f'{bot}.json').read_text())
         prior = feedback = None
-    findings = collect_strategy_findings(run, round_number - 1, bot, judge_attempt) if previous else []
+    findings = collect_confirmed_findings(run, round_number - 1, bot, judge_attempt) if previous else []
     scope = SessionScope(run, bot, round_number - 1 if previous else 1, f'author:{bot}', feedback_only=not previous)
     output = run_session(run / 'authors' / f'r{round_number}' / bot / f'attempt-{attempt:02}',
                          author_prompt(bot, roster, deck, round_number, prior=prior, feedback=feedback,

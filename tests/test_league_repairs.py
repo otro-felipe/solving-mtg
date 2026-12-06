@@ -1,6 +1,9 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from solving_mtg.league_repairs import check_action, validate_repairs
+from solving_mtg.league_repairs import check_action, collect_confirmed_findings, validate_repairs
 from solving_mtg.league_sessions import _expand_ruleset_changes, launch_command
 
 
@@ -17,6 +20,19 @@ class LeagueRepairRequirements(unittest.TestCase):
         for repairs in ([], [{**self.repair, 'decision_id': 8}], [{**self.repair, 'finding_id': 'foreign'}]):
             with self.subTest(repairs=repairs), self.assertRaises(ValueError):
                 validate_repairs([self.finding], repairs)
+
+    def test_sol_ac_101_platform_defects_cannot_skip_the_repair_gate(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            report = root / 'judges/r1/example/matchups/other/attempt-01/review.json'
+            report.parent.mkdir(parents=True)
+            report.write_text(json.dumps({'findings': [
+                {**self.finding, 'severity': 'blunder', 'layer': 'engine'},
+                {**self.finding, 'finding_id': 'dsl', 'severity': 'mistake', 'layer': 'dsl'},
+                {**self.finding, 'finding_id': 'tool-hypothesis', 'severity': 'tooling', 'layer': 'dsl'},
+            ]}))
+            self.assertEqual([item['finding_id'] for item in collect_confirmed_findings(root, 1, 'example')],
+                             ['defect-one', 'dsl'])
 
     def test_sol_ac_102_checks_selected_and_offered_action_on_own_seat(self):
         action = {'type': 'card', 'card': 'Professor of Symbology', 'action_kind': 'cast_spell'}

@@ -4,11 +4,11 @@ from pathlib import Path
 
 from .tournament import indexed_matches
 
-REPAIR_LAYERS = {'ruleset', 'fallback', 'deck'}
+REPAIR_LAYERS = {'ruleset', 'fallback', 'deck', 'engine', 'dsl'}
 EXPECTED_FIELDS = {'type', 'card', 'action_kind', 'zone', 'controller', 'index', 'value', 'player'}
 
 
-def collect_strategy_findings(run, round_number, bot, attempt=1):
+def collect_confirmed_findings(run, round_number, bot, attempt=1):
     root = Path(run) / 'judges' / f'r{round_number}' / bot
     reports = sorted(root.glob(f'matchups/*/attempt-{attempt:02}/review.json'))
     if not reports:
