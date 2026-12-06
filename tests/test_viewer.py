@@ -143,6 +143,43 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(final["deck"], new)
         self.assertEqual(final["deck_changes"], {"main": {"Cantrip": 1, "Island": -1}, "sideboard": {"Counter": 1}})
 
+    def test_sol_league_ac_003_rolling_viewer_detects_round_seven_and_saved_replay(self):
+        (self.path / "tournament.json").write_text(json.dumps({"open_ended": True, "name": "League"}))
+
+        def close_round(number, revised=False):
+            write_archive(self.path, number)
+            path = self.path / f"round-{number}.json"
+            archive = json.loads(path.read_text())
+            archive["stage"] = "practice"
+            archive["rulesets"] = {"burn": {**RULESETS[0], "version": "v2" if revised else "v1"}, "uw": RULESETS[1]}
+            archive["settings"] = {"decks": {"burn": {"main": {"Mountain": 59, "Bolt": 1} if revised else {"Mountain": 60},
+                                                                 "sideboard": {}},
+                                              "uw": {"main": {"Island": 60}, "sideboard": {}}}}
+            archive["confrontations"][0]["score"] = {
+                "status": "complete", "winner": int(revised), "wins": [0, 1] if revised else [1, 0],
+                "draws": 0, "completed": 1, "expected": 1, "percentages": [0, 100] if revised else [100, 0],
+            }
+            path.write_text(json.dumps(archive))
+
+        for number in range(1, 7):
+            close_round(number)
+        before = json.loads(self.get("/api/tournament")[2])
+        self.assertEqual((before["standings_round"], before["next_round"]), (6, 7))
+        self.assertEqual(before["standings"][0]["bot_id"], "burn")
+        close_round(7, revised=True)
+        write_saved_replay(self.path, number=7)
+
+        after = json.loads(self.get("/api/tournament")[2])
+        self.assertTrue(after["open_ended"])
+        self.assertEqual((after["standings_round"], after["next_round"]), (7, 8))
+        self.assertEqual(after["standings"][0]["bot_id"], "uw")
+        revision = after["rounds"][-1]["bots"][0]
+        self.assertEqual((revision["previous_version"], revision["ruleset"]["version"]), ("v1", "v2"))
+        self.assertEqual(revision["deck_changes"]["main"], {"Mountain": -1, "Bolt": 1})
+        self.assertEqual(self.get("/api/game?round=7&bot=burn&id=r7-c1-m1-g1")[0], 200)
+        self.assertEqual(self.get("/api/native-replay?round=7&id=r7-c1-m1-g1")[0], 200)
+        self.assertEqual(self.reconstruction_attempts, [])
+
     def test_detail_projects_only_chosen_seat(self):
         status, _, body = self.get("/api/game?round=3&bot=burn&id=r3-c1-m1-g2")
         self.assertEqual(status, 200)
@@ -215,6 +252,25 @@ class ViewerTests(unittest.TestCase):
         write_archive(self.path, 2, status="closed", turns=4)
         self.assertEqual([row["round"] for row in json.loads(self.get("/api/tournament")[2])["rounds"]], [1, 2, 3])
         self.assertEqual(len(json.loads(self.get("/api/games")[2])["games"]), 6)
+
+    def test_sol_league_ac_005_group_order_changes_are_visible(self):
+        initial = {"dual-lands": ["Brushland", "Temple Garden"], "retired": ["Plains"]}
+        revised = {"dual-lands": ["Temple Garden", "Brushland"], "basics": ["Forest"]}
+        for number, groups in ((1, initial), (3, revised)):
+            path = self.path / f"round-{number}.json"
+            record = json.loads(path.read_text())
+            record.update(rulesets={"burn": {**RULESETS[0], "card_groups": groups}})
+            path.write_text(json.dumps(record))
+        status, _, body = self.get("/api/tournament")
+        self.assertEqual(status, 200)
+        changes = json.loads(body)["rounds"][-1]["bots"][0]["delta"]["card_groups"]
+        self.assertEqual(changes, {
+            "added": [{"id": "basics", "cards": ["Forest"]}],
+            "removed": [{"id": "retired", "cards": ["Plains"]}],
+            "changed": [{"before": {"id": "dual-lands", "cards": initial["dual-lands"]},
+                         "after": {"id": "dual-lands", "cards": revised["dual-lands"]}}],
+            "reordered": False,
+        })
 
     def test_native_replay_passes_closed_game_and_pagination_to_reconstructor(self):
         class ExampleReplay:

@@ -9,6 +9,7 @@ function* conditions(when) {
 export function rulesetSections(ruleset) {
   const sections = {
     mulligan: [], general: [], matchup: [], sideboard: ruleset.sideboard ?? [], profiles: ruleset.profiles ?? [],
+    groups: Object.entries(ruleset.card_groups ?? {}).map(([id, cards]) => ({ id, cards })),
   };
   for (const rule of ruleset.rules ?? []) {
     if (rule.decision === 'mulligan' || rule.decision === 'bottom') {
@@ -43,6 +44,7 @@ export function rulesetCardNames(ruleset) {
     Object.keys(plan.in ?? {}).forEach(add);
     Object.keys(plan.out ?? {}).forEach(add);
   }
+  for (const cards of Object.values(ruleset.card_groups ?? {})) cards.forEach(add);
   return [...names];
 }
 

@@ -151,6 +151,8 @@ class _OpeningStats:
 
 def _results(tournament, *, publish_strategy=False):
     config = tournament.settings()
+    if config.get("open_ended"):
+        raise ValueError("Las ligas abiertas se consultan en el visor local.")
     bot_ids = list(config["decks"])
     if not 2 <= len(bot_ids) <= 8 or not 1 <= config["matches_per_round"] <= 100:
         raise ValueError("Playmat admite entre dos y ocho bots y hasta cien BO3 por enfrentamiento.")

@@ -25,6 +25,7 @@ from zlib import error as CompressionError
 GameAdapter = Callable[[dict], dict]
 DEFAULT_PRACTICE_ROUNDS = 2
 MAX_ROUNDS = 6
+_ROUND_FILENAME = re.compile(r"round-([1-9][0-9]*)\.json")
 _INDEXED_TRACES = "checkpoints-v1"
 _PRIVATE_GAME_FIELDS = {"request", "decisions", "hands", "seen", "profiles", "inferred_archetypes"}
 _PIONEER_COMPANIONS = {"Yorion, Sky Nomad": 80}
@@ -493,17 +494,21 @@ class Tournament:
     def create(
         cls, path, *, matches_per_round, decks=None, name=None, seed=None, open_archetypes=False, turn_cap=150, game_cap=12,
         engine_version="unversioned", base_policy="playmat-rust-quick", save_replays=False,
-        practice_rounds=DEFAULT_PRACTICE_ROUNDS,
+        practice_rounds=None, open_ended=False,
     ):
         if decks is not None and (not isinstance(decks, dict) or len(decks) < 2):
             raise ValueError("a tournament needs at least two registered bots")
-        local_registration = decks is None or name is not None
+        local_registration = decks is None or name is not None or open_ended
         if local_registration and decks is not None and len(decks) > 8:
             raise ValueError("a local tournament supports up to eight bots")
         if type(open_archetypes) is not bool or (seed is not None and type(seed) is not int):
             raise ValueError("open_archetypes must be boolean and seed must be an integer")
         if type(save_replays) is not bool:
             raise ValueError("save_replays must be a boolean")
+        if type(open_ended) is not bool or (open_ended and practice_rounds is not None):
+            raise ValueError("open_ended must be boolean and cannot be combined with practice_rounds")
+        if practice_rounds is None:
+            practice_rounds = DEFAULT_PRACTICE_ROUNDS
         if type(practice_rounds) is not int or not 0 <= practice_rounds < MAX_ROUNDS:
             raise ValueError(f"practice_rounds must be an integer from 0 to {MAX_ROUNDS - 1}")
         config = {
@@ -516,6 +521,8 @@ class Tournament:
         }
         if local_registration:
             config["name"] = _label("Solving MTG" if name is None else name, "tournament name")
+        if open_ended:
+            config["open_ended"] = True
         if practice_rounds != DEFAULT_PRACTICE_ROUNDS:
             config["practice_rounds"] = practice_rounds
         if save_replays:
@@ -530,6 +537,7 @@ class Tournament:
                 if local_registration:
                     existing.pop("local_id", None)
                     existing.pop("bots", None)
+                    existing.pop("finished_after_round", None)
                     if all(existing["decks"].get(bot) == deck for bot, deck in config["decks"].items()):
                         existing["decks"] = config["decks"]
                 if existing != config:
@@ -553,21 +561,68 @@ class Tournament:
 
     def round_numbers(self):
         try:
-            practice_rounds = self.settings().get("practice_rounds", DEFAULT_PRACTICE_ROUNDS)
+            config = self.settings()
         except FileNotFoundError:
-            practice_rounds = DEFAULT_PRACTICE_ROUNDS  # Standalone legacy round archives.
-        return range(1, practice_rounds + 2)
+            config = {}  # Standalone legacy round archives.
+        return self._round_numbers(config)
 
-    def _round_path(self, number):
-        if type(number) is not int or number not in self.round_numbers():
+    def _latest_round(self):
+        number = max((int(match[1]) for path in self.path.glob("round-*.json")
+                      if (match := _ROUND_FILENAME.fullmatch(path.name))), default=0)
+        return _read_json(self.path / f"round-{number}.json") if number else None
+
+    def _round_numbers(self, config):
+        if not config.get("open_ended"):
+            return range(1, config.get("practice_rounds", DEFAULT_PRACTICE_ROUNDS) + 2)
+        if "finished_after_round" in config:
+            return range(1, config["finished_after_round"] + 1)
+        latest = self._latest_round()
+        if latest is None:
+            return range(1, 2)
+        return range(1, latest["round"] + (2 if latest["status"] == "closed" else 1))
+
+    def next_round_number(self):
+        """Return the draft or running round that can accept work."""
+        config = self.settings()
+        numbers = self._round_numbers(config)
+        if config.get("open_ended"):
+            return None if "finished_after_round" in config else numbers[-1]
+        return next((number for number in numbers if self._round(number, config, numbers)["status"] != "closed"), None)
+
+    def finish(self):
+        """End an open-ended league without rewriting the latest round or its replays."""
+        with self._lock():
+            config = self.settings()
+            if not config.get("open_ended"):
+                raise ValueError("only an open-ended local tournament can be finished manually")
+            if "finished_after_round" not in config:
+                latest = self._latest_round()
+                if latest is None or latest["status"] != "closed":
+                    raise ValueError("the latest round must be closed before finishing the tournament")
+                config["finished_after_round"] = latest["round"]
+                _write_json(self.path / "tournament.json", config)
+        return self.snapshot()
+
+    def _round_path(self, number, *, numbers=None):
+        if numbers is None:
+            numbers = self.round_numbers()
+        if type(number) is not int or number not in numbers:
             raise ValueError("round_number is outside this tournament")
         return self.path / f"round-{number}.json"
 
-    def _round(self, number):
-        path = self._round_path(number)
+    def _round(self, number, config=None, numbers=None):
+        if config is None:
+            try:
+                config = self.settings()
+            except FileNotFoundError:
+                config = {}
+        if numbers is None:
+            numbers = self._round_numbers(config)
+        path = self._round_path(number, numbers=numbers)
         if path.exists():
             return _read_json(path)
-        return {"round": number, "stage": "final" if number == self.round_numbers()[-1] else "practice", "status": "draft",
+        stage = "final" if not config.get("open_ended") and number == numbers[-1] else "practice"
+        return {"round": number, "stage": stage, "status": "draft",
                 "rulesets": {}, "confrontations": []}
 
     def _require_previous_round(self, number):
@@ -614,7 +669,8 @@ class Tournament:
     def publish_ruleset(self, round_number, bot_id, ruleset, *, deck=None):
         with self._lock():
             config = _read_json(self.path / "tournament.json")
-            round_data = self._round(round_number)
+            numbers = self._round_numbers(config)
+            round_data = self._round(round_number, config, numbers)
             self._require_previous_round(round_number)
             if bot_id not in config["decks"]:
                 raise ValueError(f"unknown bot: {bot_id}")
@@ -632,7 +688,7 @@ class Tournament:
             digest = _content_digest(ruleset)
             deck_digest = _content_digest(deck)
             for number in range(1, round_number + 1):
-                previous_round = round_data if number == round_number else self._round(number)
+                previous_round = round_data if number == round_number else self._round(number, config, numbers)
                 version_history = previous_round.get("published_versions", {}).get(bot_id, {})
                 if version_key in version_history and version_history[version_key] != digest:
                     raise ValueError("published ruleset versions are immutable")
@@ -697,7 +753,8 @@ class Tournament:
                 round_data.pop("staged_decks", None)
                 bot_count = len(settings["decks"])
                 match_count = bot_count * (bot_count - 1) // 2 * settings["matches_per_round"]
-                if settings.get("practice_rounds", DEFAULT_PRACTICE_ROUNDS) == MAX_ROUNDS - 1 or match_count > 100:
+                if (settings.get("open_ended") or match_count > 100
+                        or settings.get("practice_rounds", DEFAULT_PRACTICE_ROUNDS) == MAX_ROUNDS - 1):
                     round_data["trace_storage"] = _INDEXED_TRACES
                 _write_json(self._round_path(round_number), round_data)
             # An already running round keeps the policy under which its checkpoints were made.
@@ -794,11 +851,12 @@ class Tournament:
 
     def snapshot(self, *, include_private=False):
         config = _read_json(self.path / "tournament.json")
-        rounds = [self._round(number) for number in self.round_numbers()]
-        final = rounds[-1]
-        standings = []
-        if final["status"] == "closed":
-            standings = rank_confrontations(config["decks"], final["confrontations"])
+        numbers = self._round_numbers(config)
+        rounds = [self._round(number, config, numbers) for number in numbers]
+        open_ended = config.get("open_ended", False)
+        candidates = reversed(rounds) if open_ended else rounds[-1:]
+        ranked = next((item for item in candidates if item["status"] == "closed"), None)
+        standings = rank_confrontations(config["decks"], ranked["confrontations"]) if ranked else []
         if include_private:
             # The explicit private snapshot includes all traces. Normal queries stream one match at a time.
             for item in rounds:
@@ -807,4 +865,8 @@ class Tournament:
                         cross["matches"] = [self.archived_match(item, match) for match in cross["matches"]]
         else:
             rounds = [_round_view(item) for item in rounds]
-        return {**config, "rounds": rounds, "standings": standings}
+        result = {**config, "rounds": rounds, "standings": standings}
+        if open_ended:
+            result.update(standings_round=ranked["round"] if ranked else None,
+                          next_round=next((item["round"] for item in rounds if item["status"] != "closed"), None))
+        return result

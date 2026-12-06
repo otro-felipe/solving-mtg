@@ -19,6 +19,7 @@ CARD_EXPOSURES = {
     "selected_from_hand": "A card from the seat's hand selected at priority. Includes lands and uncompleted spell attempts.",
 }
 RESULT_BYTES = 24_576
+DEFAULT_JUDGE_PER_OUTCOME = 2
 
 
 def _exposed_cards(game, seat, exposure):
@@ -270,10 +271,12 @@ def read_game_batch(archive, *, bot_id, games, limit=3, cursor=None, decision_li
         limit = max(1, limit // 2)
 
 
-def sample_judge_matches(archive, *, bot_id, seed, filters=None):
-    """Select two completed match wins and two losses without replacement."""
+def sample_judge_matches(archive, *, bot_id, seed, filters=None, per_outcome=DEFAULT_JUDGE_PER_OUTCOME):
+    """Select completed match wins and losses without replacement."""
     if type(seed) is not int:
         raise ValueError("seed must be an explicit integer")
+    if type(per_outcome) is not int or per_outcome < 1:
+        raise ValueError("per_outcome must be a positive integer")
     by_outcome = {"win": [], "loss": []}
     for row, _, _, _ in _filtered(archive, bot_id, "match", filters):
         if row["outcome"] in by_outcome:
@@ -283,11 +286,14 @@ def sample_judge_matches(archive, *, bot_id, seed, filters=None):
     selected = []
     for outcome, matches in by_outcome.items():
         matches.sort(key=lambda row: sha256(_json_bytes([seed, source, bot_id, outcome, row["match_id"]])).digest())
-        selected.extend(matches[:2])
+        selected.extend(matches[:per_outcome])
     game_rows = {row["match_id"]: [] for row in selected}
     for row, _, _, _ in _records(archive, bot_id, "game", match_ids=game_rows.keys(), metadata_only=True):
         game_rows[row["match_id"]].append({key: row[key] for key in ("id", "game_number", "outcome", "play_draw", "turns")})
-    return {**source, "bot_id": bot_id, "unit": "match", "sampling_seed": seed, "filters": filters or {},
-            "eligible": {outcome: len(rows) for outcome, rows in by_outcome.items()},
-            "shortfall": {outcome: max(0, 2 - len(rows)) for outcome, rows in by_outcome.items()},
-            "matches": [{**row, "games": game_rows[row["match_id"]]} for row in selected]}
+    sample = {**source, "bot_id": bot_id, "unit": "match", "sampling_seed": seed, "filters": filters or {},
+              "eligible": {outcome: len(rows) for outcome, rows in by_outcome.items()},
+              "shortfall": {outcome: max(0, per_outcome - len(rows)) for outcome, rows in by_outcome.items()},
+              "matches": [{**row, "games": game_rows[row["match_id"]]} for row in selected]}
+    if per_outcome != DEFAULT_JUDGE_PER_OUTCOME:
+        sample["per_outcome"] = per_outcome
+    return sample

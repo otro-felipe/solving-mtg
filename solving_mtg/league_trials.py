@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .engine import EnginePool
 from .league_engine import select_engine
+from .league_repairs import rehearse_repairs
 from .league_sessions import write_private
 from .tournament import Tournament, _write_json, validate_ruleset
 from .training import compare_training, run_training
@@ -40,13 +41,14 @@ def test_arms(proposal, old_rules, old_deck):
         new_deck = {**new_deck, 'companion': old_deck['companion']}
     if new_deck == old_deck:
         new_deck = None
-    variants = {}
+    repair_rules = proposal.get('repair_ruleset')
+    variants = {'repairs': (repair_rules, None)} if repair_rules is not None else {}
     change_rules = {k: v for k, v in candidate.items() if k != 'version'} != {
         k: v for k, v in old_rules.items() if k != 'version'}
-    if change_rules:
+    if change_rules and candidate != repair_rules:
         variants['rules'] = (candidate, None)
     if new_deck:
-        variants['deck'] = ({**old_rules, 'version': candidate['version']}, new_deck)
+        variants['deck'] = ({**(repair_rules or old_rules), 'version': candidate['version']}, new_deck)
         if change_rules:
             variants['bundle'] = (candidate, new_deck)
     return variants
@@ -56,14 +58,26 @@ def rehearse(tournament, factory, previous, bot, proposal, *, matches, workers, 
     old_deck = previous['settings']['decks'][bot]
     old_rules = previous['rulesets'][bot]
     candidates = test_arms(proposal, old_rules, old_deck)
-    eligible, rejected = {}, {}
+    eligible, rejected, regressions = {}, {}, {}
+    repairs = proposal.get('verified_repair_inputs', [])
+    if repairs and 'repairs' not in candidates:
+        raise ValueError('Confirmed strategy defects require a repairs-only rehearsal')
     for arm, (candidate, deck) in candidates.items():
         try:
             validate_ruleset(candidate, deck or old_deck)
         except ValueError as error:
             rejected[arm] = str(error)
         else:
+            if repairs:
+                with select_engine(tournament, revision=tournament.engine_version()) as engine:
+                    checks = rehearse_repairs(previous, engine, bot, candidate, repairs)
+                regressions[arm] = checks
+                if any(not check['passed'] for check in checks):
+                    rejected[arm] = 'One or more confirmed strategy defects failed regression'
+                    continue
             eligible[arm] = (candidate, deck)
+    if repairs and 'repairs' not in eligible:
+        eligible.clear()
 
     comparisons = {arm: [] for arm in eligible}
     rivals = trial_rivals(proposal.get('test_opponents') or [], bot, previous['rulesets'])
@@ -85,9 +99,15 @@ def rehearse(tournament, factory, previous, bot, proposal, *, matches, workers, 
             else:
                 comparisons[arm].append(result)
     recommended = recommended_arm({arm: results for arm, results in comparisons.items() if arm not in rejected})
+    if recommended is None and 'repairs' in eligible and 'repairs' not in rejected:
+        if comparisons['repairs'] and all(not report['comparison']['incomplete_blocks']
+                                          for report in comparisons['repairs']):
+            recommended = 'repairs'
     evidence = {'bot_id': bot, 'source_round': previous['round'], 'trial_bo3_per_arm': matches,
                 'engine_version': active_revision, 'rivals': rivals, 'arms': comparisons,
                 'rejected': rejected, 'recommended': recommended}
+    if repairs:
+        evidence['regressions'] = regressions
     return evidence, eligible.get(recommended)
 
 
@@ -101,6 +121,7 @@ def main():
     parser.add_argument('--attempt', type=int, default=1)
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--bot', action='append')
+    parser.add_argument('--require-selection', action='store_true', help='Fail when no candidate can be staged.')
     parser.add_argument('--stage', action='store_true', help='Stage supported versions. Never starts the round.')
     args = parser.parse_args()
     if args.round < 2 or args.matches < 2 or args.matches % 2:
@@ -125,6 +146,8 @@ def main():
                     _write_json(report, evidence)
             else:
                 _write_json(report, evidence)
+            if selected is None and (args.require_selection or proposal.get('verified_repair_inputs')):
+                raise ValueError('No candidate passed the required rehearsal. The next round is still staged.')
             if args.stage and selected:
                 ruleset, deck = selected
                 tournament.publish_ruleset(args.round, bot, ruleset, deck=deck)

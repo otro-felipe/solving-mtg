@@ -17,7 +17,7 @@ except ImportError:
 
 from .analytics import _choice_context, _selection_context, _stack_with_targets, _visible_option
 from .engine import Engine, ROOT
-from .tournament import DEFAULT_PRACTICE_ROUNDS, MAX_ROUNDS
+from .tournament import DEFAULT_PRACTICE_ROUNDS
 
 FORMAT = "solving-mtg.playmat-replay"
 CHUNK = 40
@@ -105,6 +105,11 @@ def _evaluator_note(note, seat, ruleset, decision=None, *, base_policy=None):
         context["stack"] = stack
     chosen = _visible_option(decision.get("chosen") or {})
     options = [_visible_option(item) for item in decision.get("options", [])]
+    preference = decision.get("preference")
+    if isinstance(preference, dict):
+        preference = _fields(preference, ("rank", "card_group", "group_position", "next_option_id"))
+        if preference:
+            note["preference"] = preference
     return {
         **note, "selected": _choice(chosen), "chosen": chosen, "options": options, "context": context,
         "opponent_profile": {
@@ -220,7 +225,7 @@ class PortableReplay:
             if (manifest["format"] != FORMAT or manifest["version"] != 1 or manifest["page_size"] != CHUNK
                     or type(total) is not int or not 0 < total <= MAX_FRAMES
                     or len(bots) != 2 or len(set(bots)) != 2 or type(game["round"]) is not int
-                    or not 1 <= game["round"] <= MAX_ROUNDS):
+                    or game["round"] < 1):
                 raise ValueError("Formato de replay incompatible.")
             self.game = game
         except (BadZipFile, KeyError, TypeError, OSError) as error:

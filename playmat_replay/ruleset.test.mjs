@@ -55,6 +55,14 @@ test('frozen rule text links known full card names and preserves the original wo
   ]);
 });
 
+test('[SOL-LEAGUE-AC-005] frozen groups preserve order and reference their cards', () => {
+  const data = { card_groups: { 'dual-lands': ['Temple Garden', 'Brushland'], basics: ['Forest'] } };
+  assert.deepEqual(rulesetSections(data).groups, [
+    { id: 'dual-lands', cards: ['Temple Garden', 'Brushland'] }, { id: 'basics', cards: ['Forest'] },
+  ]);
+  assert.deepEqual(rulesetCardNames(data), ['Temple Garden', 'Brushland', 'Forest']);
+});
+
 test('bracketed names or IDs can have a display label, and literal text stays in place', () => {
   const id = '704db276-8ff8-4fdf-9c10-2f473c960d29';
   assert.deepEqual(rulesetTextParts(`Usa [[Lightning Strike|el rayo]] y [[${id}]]. [[ ]]`), [

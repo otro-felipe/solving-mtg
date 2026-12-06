@@ -496,6 +496,14 @@ def _manabase_context(record):
 
 def _decision(record, *, include_manabase=False):
     output = _scalars(record, ("id", "decision", "rule_id", "turn", "step", "fallback", "accepted", "guarded"))
+    if isinstance(preference := record.get("preference"), dict):
+        output["preference"] = _scalars(preference, ("rank", "card_group", "group_position", "next_option_id"))
+    if isinstance(exclusions := record.get("policy_exclusions"), list):
+        output["policy_exclusions"] = [
+            _scalars(item, ("card", "reason")) for item in exclusions
+            if isinstance(item, dict) and isinstance(item.get("card"), str)
+            and item.get("reason") == "terminal_mana_payment"
+        ]
     if (rules := _names(record.get("excluded_by"))) is not None:
         output["excluded_by"] = rules
     if isinstance(record.get("options"), list):

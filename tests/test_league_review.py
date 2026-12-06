@@ -101,6 +101,26 @@ class LeagueReviewTest(TestCase):
         self.assertEqual(len(weak['matches']), 2)
         self.assertTrue(set(row['match_id'] for row in weak['matches']).isdisjoint(row['match_id'] for row in sample['matches']))
 
+    def test_sol_ac_ar_05_custom_sample_preserves_default_and_guides_batched_receipts(self):
+        archive = self.make_tournament().read_round(1)
+        default = league_review.matchup_packet(archive, 'burn', 'uw', 9)['sample']
+        self.assertNotIn('per_outcome', default)
+        explicit_default = league_review.matchup_packet(archive, 'burn', 'uw', 9, per_outcome=2)['sample']
+        self.assertEqual(explicit_default, default)
+        packet = league_review.matchup_packet(archive, 'burn', 'uw', 9, per_outcome=1)
+        self.assertEqual(packet['sample']['per_outcome'], 1)
+        self.assertEqual(packet['sample']['matches'], [default['matches'][0], default['matches'][2]])
+        self.assertEqual(len(packet['games']), 4)
+        thin_matchup = league_review.matchup_packet(archive, 'burn', 'green', 9, per_outcome=1)['sample']
+        self.assertEqual(thin_matchup['shortfall'], {'win': 0, 'loss': 1})
+        prompt = league_review.review_prompt('burn', 1, packet, opponent='uw')
+        self.assertIn('1 BO3 por resultado', prompt)
+        self.assertIn('read_game_batch', prompt)
+        self.assertIn('next_cursor', prompt)
+        self.assertIn('Usa compare_lines solo', prompt)
+        with self.assertRaisesRegex(ValueError, 'per_outcome'):
+            league_review.matchup_packet(archive, 'burn', 'uw', 9, per_outcome=0)
+
     def test_matchup_retries_a_failed_session_and_skips_completed_artifact_on_resume(self):
         tournament = self.make_tournament()
         archive = tournament.read_round(1)
@@ -121,10 +141,10 @@ class LeagueReviewTest(TestCase):
                         for item in dossier['games']]
             (directory / 'native.jsonl').write_text('\n'.join(json.dumps(receipt) for receipt in receipts) + '\n')
             reply.write_text(json.dumps({
-                'bot_id': 'burn', 'round': 1, 'opponent_id': 'green',
+                'schema_version': 2, 'bot_id': 'burn', 'round': 1, 'opponent_id': 'green',
                 'reviewed_matches': [match['match_id'] for match in dossier['sample']['matches']],
                 'reviewed_games': [] if len(sessions) == 1 else [item['game']['id'] for item in dossier['games']],
-                'findings': [], 'proposals': [],
+                'findings': [], 'proposals': [], 'tool_feedback': [], 'signal_reviews': [],
             }))
             return reply
 
@@ -185,12 +205,76 @@ class LeagueReviewTest(TestCase):
             self.assertEqual(normalized['supplemental_games'], ['g2'])
             self.assertEqual(normalized['unverified_supplemental_games'], ['g3'])
 
+    def test_SOL_AC_AR_04_a_finding_requires_receipts_for_both_action_and_effect(self):
+        sample = {'matches': [{'match_id': 'm1', 'games': [{'id': 'g1'}]}]}
+        payload = {
+            'schema_version': 2, 'bot_id': 'burn', 'round': 1, 'opponent_id': 'uw',
+            'reviewed_matches': ['m1'], 'reviewed_games': ['g1'], 'supplemental_games': ['g2'],
+            'findings': [{'match_id': 'm2', 'game_id': 'g2', 'decision_id': 8, 'episode_decision_ids': [6, 8, 9],
+                          'layer': 'ruleset', 'severity': 'blunder', 'observed': 'Pays one life and loses.',
+                          'alternative': 'Pass was offered.', 'reason': 'The spell cannot be paid safely.'}],
+            'proposals': [], 'signal_reviews': [],
+            'tool_feedback': [{'needed': 'Find payments', 'blocked_question': 'Which attempts survived?'}],
+        }
+        report = league_review.parse_review(json.dumps(payload), 'burn', 1, sample, opponent='uw')
+        self.assertTrue(report['findings'][0]['finding_id'].startswith('finding-'))
+        self.assertEqual(report['tool_feedback'], payload['tool_feedback'])
+        with TemporaryDirectory() as directory:
+            logfile = Path(directory) / 'native.jsonl'
+
+            def receipt(game, match, decisions):
+                return {'type': 'item.completed', 'item': {'type': 'mcp_tool_call', 'server': 'league_evidence',
+                        'tool': 'read_game', 'status': 'completed',
+                        'result': {'structured_content': {'game': {'id': game, 'match_id': match},
+                                                          'decisions': [{'id': d} for d in decisions]}}}}
+
+            evidence = [receipt('g1', 'm1', [1]), receipt('g2', 'm2', [6, 8])]
+            logfile.write_text('\n'.join(map(json.dumps, evidence)))
+            with self.assertRaisesRegex(ValueError, 'unverified episode'):
+                league_review._verify_review_reads(Path(directory), report)
+            logfile.write_text('\n'.join(map(json.dumps, [*evidence, receipt('g2', 'm2', [9])])))
+            league_review._verify_review_reads(Path(directory), report)
+            self.assertEqual(report['supplemental_games'], ['g2'])
+        payload['findings'][0]['severity'] = 'reasonable'
+        with self.assertRaisesRegex(ValueError, 'confirmed harmful'):
+            league_review.parse_review(json.dumps(payload), 'burn', 1, sample, opponent='uw')
+
+    def test_SOL_AC_AR_04_tracks_assigned_signals_and_collects_current_tool_feedback(self):
+        sample = {'matches': []}
+        signal = {'signal_id': 'f-payment', 'witness': {
+            'game_id': 'g1', 'match_id': 'm1', 'decision_id': 17, 'episode_decision_ids': [16, 17, 18]}}
+        report = {
+            'schema_version': 2, 'bot_id': 'burn', 'round': 1, 'opponent_id': 'uw',
+            'reviewed_matches': [], 'reviewed_games': [], 'findings': [], 'proposals': [],
+            'signal_reviews': [], 'tool_feedback': [],
+        }
+        with self.assertRaisesRegex(ValueError, 'assigned signals'):
+            league_review.parse_review(json.dumps(report), 'burn', 1, sample, opponent='uw', signals=[signal])
+        report['signal_reviews'] = [{'signal_id': 'f-payment', 'verdict': 'valid_action',
+                                     'reason': 'Activation granted a useful type.'}]
+        parsed = league_review.parse_review(json.dumps(report), 'burn', 1, sample, opponent='uw', signals=[signal])
+        with TemporaryDirectory() as directory:
+            run = Path(directory)
+            with self.assertRaisesRegex(ValueError, 'assigned signal'):
+                league_review._verify_review_reads(run, parsed)
+            for attempt, needed in ((1, 'previous tool'), (2, 'latest tool')):
+                path = run / f'judges/r1/burn/matchups/uw/attempt-{attempt:02}/review.json'
+                path.parent.mkdir(parents=True)
+                evidence = [{'needed': needed, 'blocked_question': 'Which activation resolved?'}]
+                path.write_text(json.dumps({**parsed, 'status': 'complete', 'tool_feedback': evidence}))
+            evidence = league_review.collect_tool_feedback(run)
+            self.assertEqual(evidence['reports_with_tool_feedback_field'], 1)
+            self.assertEqual(evidence['tool_feedback'][0]['needed'], 'latest tool')
+            self.assertEqual(evidence['tool_feedback'][0]['reports'], [
+                {'round': 1, 'bot_id': 'burn', 'opponent_bot_id': 'uw'}])
+
     def test_matchup_cli_keeps_running_independent_jobs_after_one_fails(self):
         tournament = self.make_tournament()
         barrier = Barrier(2, timeout=3)
 
-        def judge(run, archive, bot, opponent, number, attempt, seed):
+        def judge(run, archive, bot, opponent, number, attempt, seed, *, per_outcome):
             self.assertEqual((run, bot, number, attempt, seed), (tournament.path, 'burn', 1, 2, 9))
+            self.assertEqual(per_outcome, 1)
             self.assertEqual(archive['round'], 1)
             barrier.wait()
             if opponent == 'uw':
@@ -198,7 +282,7 @@ class LeagueReviewTest(TestCase):
             return {'bot': bot, 'opponent': opponent, 'status': 'complete'}
 
         command = ['league_review', '--run', str(tournament.path), '--round', '1', '--workers', '2',
-                   '--attempt', '2', '--seed', '9', '--bot', 'burn', '--by-matchup']
+                   '--attempt', '2', '--seed', '9', '--bot', 'burn', '--by-matchup', '--per-outcome', '1']
         stdout = io.StringIO()
         with patch('sys.argv', command), patch.object(league_review, 'judge_matchup', side_effect=judge), redirect_stdout(stdout):
             self.assertEqual(league_review.main(), 1)

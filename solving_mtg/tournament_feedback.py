@@ -12,7 +12,6 @@ import sqlite3
 from urllib.parse import urlencode
 
 from .analytics import _json_bytes
-from .tournament import MAX_ROUNDS
 
 
 CATEGORIES = ("engine", "dsl", "ruleset", "mcp", "replay")
@@ -21,7 +20,7 @@ EVIDENCE = ("game_id", "decision_id", "frame", "tool_name", "call_id", "rule_id"
 REPORT_FIELDS = ("reporter", "category", "title", "expected", "observed", "round_number", "training_id", "bot_id")
 DATABASE = "feedback.sqlite3"
 IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}\Z")
-ROUND_GAME = re.compile(rf"r([1-{MAX_ROUNDS}])-c[1-9]\d*-m[1-9]\d*-g[1-9]\d*\Z")
+ROUND_GAME = re.compile(r"r([1-9]\d*)-c[1-9]\d*-m[1-9]\d*-g[1-9]\d*\Z")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS feedback (
     sequence INTEGER PRIMARY KEY, feedback_id TEXT NOT NULL UNIQUE,
@@ -56,8 +55,8 @@ def _choice(name, value, choices):
 
 
 def _scope(round_number, training_id, bot_id):
-    if round_number is not None and (type(round_number) is not int or not 1 <= round_number <= MAX_ROUNDS):
-        raise ValueError(f"round_number must be between 1 and {MAX_ROUNDS}")
+    if round_number is not None and (type(round_number) is not int or round_number < 1):
+        raise ValueError("round_number must be a positive integer")
     if round_number is not None and training_id is not None:
         raise ValueError("Choose round_number or training_id")
     return {"round_number": round_number, "training_id": _id("training_id", training_id),

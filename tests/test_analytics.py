@@ -143,6 +143,20 @@ class RoundAnalyticsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cursor"):
             read_game(self.round, bot_id="burn", game_id="g2", cursor=first["next_cursor"])
 
+    def test_read_game_projects_strategy_preference_for_the_acting_seat(self):
+        game = self.round["confrontations"][0]["matches"][0]["games"][0]
+        preference = {"rank": 1, "card_group": "dual-lands", "group_position": 3, "next_option_id": "option-2"}
+        game["decisions"][1]["preference"] = {**preference, "private": "Unneeded candidate evidence"}
+        veto = {"card": "Enduring Innocence", "reason": "terminal_mana_payment"}
+        game["decisions"][1]["policy_exclusions"] = [{**veto, "private": "Unneeded veto evidence"}]
+        first, later = read_game(self.round, bot_id="burn", game_id="g1")["decisions"]
+        self.assertEqual(first["preference"], preference)
+        self.assertEqual(first["policy_exclusions"], [veto])
+        self.assertNotIn("preference", later)
+        self.assertNotIn("policy_exclusions", later)
+        opponent = read_game(self.round, bot_id="uw", game_id="g1")
+        self.assertNotIn("preference", opponent["decisions"][0])
+
     def test_choice_mode_preserves_public_description_and_cost(self):
         game = self.round['confrontations'][0]['matches'][0]['games'][0]
         mode = {'text': 'Sacrifice a nontoken creature', 'additional_mana_cost': '{1}', 'mana_affordable': False}

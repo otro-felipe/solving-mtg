@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from .engine import EnginePool
 from .league_evidence import CARD_EXPOSURES
-from .tournament import MAX_ROUNDS, game_request_from_archive
+from .tournament import game_request_from_archive
 from . import tournament_feedback
 
 PROTOCOL = "2025-11-25"
@@ -29,7 +29,7 @@ class Tool:
         }
 
 
-ROUND = {"type": "integer", "minimum": 1, "maximum": MAX_ROUNDS}
+ROUND = {"type": "integer", "minimum": 1}
 BOT = {"type": "string"}
 OBJECT = {"type": "object"}
 STRING = {"type": "string"}
@@ -396,7 +396,8 @@ class Server:
     def compare_lines(self, *, bot_id, game_id, decision_id, alternatives, round_number=None, training_id=None):
         if not isinstance(alternatives, list) or not 1 <= len(alternatives) <= 4 or not all(isinstance(a, dict) for a in alternatives):
             raise ValueError("Envía entre una y cuatro alternativas de tipo objeto")
-        archive, _ = self.trace_scope({"round_number": round_number, "training_id": training_id})
+        archive, _ = self.trace_scope({key: value for key, value in
+                                       (("round_number", round_number), ("training_id", training_id)) if value is not None})
         request = game_request_from_archive(archive, game_id, bot_id, decision_id)
         engine_version = archive["settings"]["engine_version"]
         del archive

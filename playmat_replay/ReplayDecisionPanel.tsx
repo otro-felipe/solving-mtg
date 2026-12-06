@@ -23,6 +23,7 @@ export type Decision = {
   excluded?: ({ id?: string; title?: string } | string)[];
   opponent_profile?: string | { archetype?: string; basis?: string; evidence?: string[] };
   provenance?: { kind?: string; policy?: string; ruleset_version?: string | number };
+  preference?: { rank?: number; card_group?: string; group_position?: number; next_option_id?: string };
   context?: { source_card?: string; step?: string; turn?: number; choice_context?: {
     reason: 'ward' | 'spell_cost' | 'effect'; stage: string; affected_card?: string; costs?: Cost[];
   } };
@@ -76,6 +77,9 @@ export function ReplayDecisionPanel({ decision, previous, rulesets, showRules }:
     return title ? [title] : [];
   }) ?? [];
   const options = decision.options ?? [];
+  const preference = decision.preference;
+  const next = preference?.next_option_id ? options.find((option) => option.id === preference.next_option_id) : undefined;
+  const nextParts = next ? optionParts(next) : [];
   const phase = decision.context?.step;
   const version = decision.provenance?.ruleset_version;
   const { crew: _crew, playedLand: _playedLand, publicColors: _publicColors, ...record } = decision;
@@ -104,6 +108,10 @@ export function ReplayDecisionPanel({ decision, previous, rulesets, showRules }:
           {archetypes.opponent && profileLabel && <span className="archive-profile-basis">{profileLabel}</span>}</dd></>}
         {phase && <><dt>Fase</dt><dd>{STEP_NAMES[phase] ?? phase}</dd></>}
         {version != null && <><dt>Ruleset del bot</dt><dd>{version}</dd></>}
+        {preference?.rank != null && <><dt>Preferencia</dt><dd>{preference.rank}</dd></>}
+        {preference?.card_group && <><dt>Grupo</dt><dd>{preference.card_group}
+          {preference.group_position != null && ` · posición ${preference.group_position}`}</dd></>}
+        {nextParts.length > 0 && <><dt>Siguiente en esta preferencia</dt><dd><ActionParts parts={nextParts} /></dd></>}
       </dl>
       {(options.length > 0 || Boolean(profile?.evidence?.length) || exclusions.length > 0 || decision.provenance?.policy) &&
         <details className="archive-evidence" key={decision.id}>

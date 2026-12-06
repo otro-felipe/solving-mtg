@@ -7,13 +7,13 @@ import './ruleset.css';
 export type RulesetItem = {
   id?: string; archetype?: string; title?: string; explanation?: string;
   decision?: string; priority?: number; when?: Record<string, unknown>; then?: Record<string, unknown>;
-  in?: Record<string, number>; out?: Record<string, number>;
+  in?: Record<string, number>; out?: Record<string, number>; cards?: string[];
 } & Record<string, unknown>;
 export type PublishedRuleset = {
   id: string; version: string | number; bot?: string; name?: string; archetype?: string;
-  rules?: RulesetItem[]; profiles?: RulesetItem[]; sideboard?: RulesetItem[];
+  rules?: RulesetItem[]; profiles?: RulesetItem[]; sideboard?: RulesetItem[]; card_groups?: Record<string, string[]>;
 } & Record<string, unknown>;
-export type ItemKind = 'rules' | 'sideboard' | 'profiles';
+export type ItemKind = 'rules' | 'sideboard' | 'profiles' | 'card_groups';
 
 const DECISION: Record<string, string> = {
   mulligan: 'Mano inicial', bottom: 'Cartas al fondo', priority: 'Prioridad de juego', target: 'Objetivo',
@@ -81,7 +81,8 @@ function filterFields(value: unknown) {
   const type = text(filter.type);
   const mana = range(filter.mana_value_at_least, filter.mana_value_at_most);
   const parity = filter.mana_value_parity === 'even' ? 'par' : filter.mana_value_parity === 'odd' ? 'impar' : '';
-  return [cardLink(filter.card), CARD_TYPE[type.toLowerCase()] ?? type, controller(filter.controller), text(filter.kind),
+  return [cardLink(filter.card), filter.card_group ? `Grupo ${text(filter.card_group)}` : '',
+    CARD_TYPE[type.toLowerCase()] ?? type, controller(filter.controller), text(filter.kind),
     typeof filter.tapped === 'boolean' ? (filter.tapped ? 'girada' : 'enderezada') : '',
     mana ? `valor de maná ${mana}` : '',
     parity ? `valor de maná ${parity}` : '',
@@ -103,7 +104,8 @@ function selectorFields(value: unknown) {
   const id = text(selector.id ?? selector.option_id);
   const copies = range(selector.same_name_on_battlefield_at_least, selector.same_name_on_battlefield_at_most);
   const type = text(selector.card_type);
-  return [cardLink(selector.card), controller(selector.player), controller(selector.controller), text(selector.zone), text(selector.type),
+  return [cardLink(selector.card), selector.card_group ? `Grupo ${text(selector.card_group)}` : '',
+    controller(selector.player), controller(selector.controller), text(selector.zone), text(selector.type),
     id && `opción ${id}`, typeof selector.index === 'number' ? `índice ${selector.index}` : '', text(selector.value),
     CARD_TYPE[type.toLowerCase()] ?? type,
     typeof selector.legendary === 'boolean' ? (selector.legendary ? 'Legendaria' : 'No legendaria') : '',
@@ -170,7 +172,8 @@ function ConditionList({ when }: { when: Record<string, unknown> }) {
 
 function responseSummary(response: Record<string, unknown>) {
   const kind = text(response.type ?? response.action);
-  const pick = response.pick === 'first' ? 'primera coincidencia' : response.pick === 'last' ? 'última coincidencia' : '';
+  const pick = response.pick === 'first' ? 'primera coincidencia' : response.pick === 'last' ? 'última coincidencia'
+    : response.pick === 'group_order' ? 'orden del grupo' : '';
   return joined([ACTION[kind] ?? kind, ...selectorFields({ ...response, type: undefined }), pick]);
 }
 
@@ -202,6 +205,11 @@ export function RulesetCard({ item, kind, knownCards = [], showTitle = true }: {
     ? `Contra ${archetypeName(item.when.opponent_is_archetype)}` : item.id ?? (item.archetype && archetypeName(item.archetype)) ?? 'Regla');
   const context = item.decision ? DECISION[item.decision] ?? item.decision : undefined;
   const when = item.when ?? {};
+  if (kind === 'card_groups') return <div className="ruleset-card" data-kind={kind}>
+    <div className="ruleset-card-heading">{showTitle && <strong>{title}</strong>}<RuleJson item={item} label={title} /></div>
+    <ol>{item.cards?.map((card) => <li key={card}><CardReference card={card} /></li>)}</ol>
+  </div>;
+  const ranks: unknown[] = Array.isArray(item.then?.rank) ? item.then.rank : [];
   return <div className="ruleset-card" data-kind={kind} data-action={text(item.then?.type ?? item.then?.action)}
     data-rule-id={kind === 'rules' ? item.id : undefined} tabIndex={kind === 'rules' ? -1 : undefined}>
     <div className="ruleset-card-heading">
@@ -215,7 +223,15 @@ export function RulesetCard({ item, kind, knownCards = [], showTitle = true }: {
       <div className="ruleset-condition"><strong>{kind === 'profiles' ? 'Evidencia para reconocerlo' : 'Se gatilla cuando'}</strong>
         {Object.keys(when).length ? <ConditionList when={when} /> : <p>Siempre que se evalúe este tipo de decisión.</p>}
       </div>
-      {item.then && <div className="ruleset-action"><strong>Hace</strong><p>{responseSummary(item.then)}</p></div>}
+      {item.then && <div className="ruleset-action"><strong>Hace</strong><p>{responseSummary(item.then)}</p>
+        {ranks.length > 0 && <ol aria-label="Preferencias en orden">{ranks.map((rank, index) => {
+          const { when: condition, option } = record(rank);
+          return <li key={index}>
+            {joined(selectorFields(option))}
+            {Object.keys(record(condition)).length > 0 && <ConditionList when={record(condition)} />}
+          </li>;
+        })}</ol>}
+      </div>}
       {item.explanation && <div className="ruleset-impact"><strong>Impacto buscado</strong>
         <p><RulesetText text={item.explanation} cards={knownCards} /></p></div>}
       {kind === 'sideboard' && <div className="ruleset-sideboard-lists"><CardCounts items={item.in} label="Entran" /><CardCounts items={item.out} label="Salen" /></div>}
@@ -243,7 +259,7 @@ function countLabel(count: number, unit: string, plural = `${unit}s`) {
 
 export function RulesetAccordion({ ruleset }: { ruleset: PublishedRuleset }) {
   const group = useId();
-  const { mulligan, general, matchup, sideboard, profiles } = rulesetSections(ruleset);
+  const { mulligan, general, matchup, sideboard, profiles, groups } = rulesetSections(ruleset);
   const knownCards = rulesetCardNames(ruleset);
   const matchupCount = [countLabel(matchup.length, 'regla'), profiles.length > 0 && countLabel(profiles.length, 'perfil', 'perfiles')].filter(Boolean).join(' · ');
   return <div className="ruleset-accordion">
@@ -261,6 +277,9 @@ export function RulesetAccordion({ ruleset }: { ruleset: PublishedRuleset }) {
     <Category group={group} title="Sideboard" info={countLabel(sideboard.length, 'plan', 'planes')}>
       <Cards items={sideboard} kind="sideboard" knownCards={knownCards} empty="Sin planes de sideboard." />
     </Category>
+    {groups.length > 0 && <Category group={group} title="Grupos de cartas" info={countLabel(groups.length, 'grupo')}>
+      <Cards items={groups} kind="card_groups" knownCards={knownCards} />
+    </Category>}
     <details className="ruleset-technical"><summary>Ver JSON</summary><pre>{JSON.stringify(ruleset, null, 2)}</pre></details>
   </div>;
 }

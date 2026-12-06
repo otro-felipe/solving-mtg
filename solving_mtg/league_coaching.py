@@ -11,7 +11,7 @@ import subprocess
 
 from .league_session_mcp import SESSION_TOOLS, SessionScope
 from .league_sessions import compact_json, decode_object, run_session, write_private
-from .tournament import MAX_ROUNDS, Tournament
+from .tournament import Tournament
 
 
 _DECK_LABEL = 'Tu lista registrada: '
@@ -263,7 +263,7 @@ def coach_author(run, bot, round_number, *, attempt=1, author_attempt=1):
     run = Path(run)
     if not isinstance(bot, str) or not bot or Path(bot).name != bot or bot in {'.', '..'}:
         raise ValueError('bot must be a registered ID')
-    if type(round_number) is not int or not 1 <= round_number <= MAX_ROUNDS:
+    if type(round_number) is not int or round_number < 1:
         raise ValueError('Select a round within the supported range')
     if any(type(number) is not int or number < 1 for number in (attempt, author_attempt)):
         raise ValueError('Attempt numbers start at one')
@@ -311,7 +311,7 @@ def coach_author(run, bot, round_number, *, attempt=1, author_attempt=1):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', required=True, type=Path)
-    parser.add_argument('--round', required=True, type=int, choices=range(1, MAX_ROUNDS + 1))
+    parser.add_argument('--round', required=True, type=int)
     parser.add_argument('--attempt', type=int, default=1)
     parser.add_argument('--author-attempt', type=int, default=1)
     parser.add_argument('--workers', type=int, choices=range(1, 9), default=4)

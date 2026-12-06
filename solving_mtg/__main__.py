@@ -9,7 +9,7 @@ from .engine import Engine, ROOT
 from .league_engine import archived_engine, prepare_engine, select_engine
 from .mcp import Server, serve
 from .native_replay import NativeReplay
-from .tournament import DEFAULT_PRACTICE_ROUNDS, Tournament
+from .tournament import Tournament
 from .viewer import DEFAULT_PORT, serve_viewer
 
 
@@ -35,8 +35,11 @@ def parser():
     initial_roster.add_argument("--empty", action="store_true", help="Empieza sin bots inscritos")
     init.add_argument("--name", help="Nombre del torneo local")
     init.add_argument("--matches", required=True, type=int)
-    init.add_argument("--practice-rounds", type=int, default=DEFAULT_PRACTICE_ROUNDS,
-                      help="Cantidad de rondas antes de la final. Cada ronda se inicia a mano.")
+    duration = init.add_mutually_exclusive_group()
+    duration.add_argument("--practice-rounds", type=int,
+                          help="Cantidad de rondas antes de la final. Cada ronda se inicia a mano.")
+    duration.add_argument("--open-ended", action="store_true",
+                          help="Liga local que permite agregar rondas hasta ejecutar finish.")
     init.add_argument("--open-archetypes", action="store_true")
     init.add_argument("--save-replays", action=argparse.BooleanOptionalAction,
                       help="Guarda cuadros Playmat durante cada juego. Por defecto en torneos con nombre o vacíos.")
@@ -53,6 +56,7 @@ def parser():
     run = commands.add_parser("run-round")
     run.add_argument("round", type=int)
     run.add_argument("--workers", type=int, default=1)
+    commands.add_parser("finish", help="Cierra la liga local abierta al terminar su última ronda")
     prepare = commands.add_parser("prepare-engine", help="Prueba y fija un motor para la siguiente ronda sin arrancarla")
     prepare.add_argument("round", type=int)
     prepare.add_argument("--previous-engine", type=Path, help="Binario exacto de la ronda anterior, si falta su copia")
@@ -119,15 +123,19 @@ def main():
             serve_viewer(args.run, port=args.port, replay_archive=args.replay_archive, native_replay=native_replay)
             return 0
         if args.command == "init":
-            local = args.empty or args.name is not None
+            local = args.empty or args.name is not None or args.open_ended
             deck_path = args.decks or (None if local else FIXTURES / "decks.json")
             save_replays = local if args.save_replays is None else args.save_replays
             tournament = Tournament.create(args.run, decks=load(deck_path) if deck_path else None,
                                            name=args.name, matches_per_round=args.matches,
                                            open_archetypes=args.open_archetypes, engine_version=engine_factory().version(),
-                                           save_replays=save_replays, practice_rounds=args.practice_rounds)
+                                           save_replays=save_replays, practice_rounds=args.practice_rounds,
+                                           open_ended=args.open_ended)
         else:
             tournament = Tournament(args.run)
+        if args.command == "finish":
+            print_json(tournament.finish())
+            return 0
         if args.command == "prepare-engine":
             if args.engine is None:
                 raise ValueError("Indica el binario nuevo con --engine antes de prepare-engine")

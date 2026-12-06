@@ -9,15 +9,18 @@ import { botName, visibleChanges } from './source.mjs';
 
 type Item = RulesetItem;
 type Changes = { added: Item[]; removed: Item[]; changed: { before: Item; after: Item }[]; reordered: boolean };
-type Category = 'rules' | 'sideboard' | 'profiles';
-type BotRevision = { bot: string; ruleset: PublishedRuleset; previous_version: string | number | null; delta: Record<Category, Changes> };
+type Category = 'rules' | 'sideboard' | 'profiles' | 'card_groups';
+type BotRevision = { bot: string; ruleset: PublishedRuleset; previous_version: string | number | null; delta: Partial<Record<Category, Changes>> };
 type Confrontation = { bots: string[]; wins: number[]; draws: number; completed: number; expected: number;
   percentages: number[]; winner: string | null };
 type Round = { round: number; stage: 'practice' | 'final'; bots: BotRevision[]; confrontations: Confrontation[] };
-type TournamentData = { rounds: Round[]; base_policy?: string | null };
+type Standing = { bot_id: string; position: number; wins: number };
+type TournamentData = { rounds: Round[]; base_policy?: string | null; name?: string; open_ended?: boolean;
+  next_round?: number | null; standings_round?: number | null; standings?: Standing[] };
 type Change = { kind: 'added' | 'removed' | 'changed'; item: Item; before?: Item } | { kind: 'reordered' };
 
-const CATEGORIES: [Category, string][] = [['rules', 'Reglas'], ['sideboard', 'Planes de sideboard'], ['profiles', 'Perfiles de arquetipo']];
+const CATEGORIES: [Category, string][] = [['rules', 'Reglas'], ['sideboard', 'Planes de sideboard'],
+  ['profiles', 'Perfiles de arquetipo'], ['card_groups', 'Grupos de cartas']];
 const CHANGE_LABELS = { added: 'Agregada', removed: 'Eliminada', changed: 'Editada' };
 const percentage = new Intl.NumberFormat('es-CL', { maximumFractionDigits: 1 });
 
@@ -52,7 +55,8 @@ function ConfrontationScore({ result }: { result: Confrontation }) {
 function ChangeEntry({ change, category, currentCards }: { change: Change; category: Category; currentCards: readonly string[] }) {
   if (change.kind === 'reordered') return <li className="tournament-reordered">Cambió el orden de evaluación.</li>;
   const { item } = change;
-  const knownCards = [...new Set([...currentCards, ...rulesetCardNames({[category]: change.before ? [change.before, item] : [item]})])];
+  const knownCards = [...new Set([...currentCards, ...(change.before?.cards ?? []), ...(item.cards ?? []),
+    ...rulesetCardNames(category === 'card_groups' ? {} : { [category]: change.before ? [change.before, item] : [item] })])];
   return <li><details className="tournament-change" data-kind={change.kind}>
     <summary><span>{CHANGE_LABELS[change.kind]}</span><strong><RulesetText text={item.title ?? item.id ?? item.archetype ?? 'Regla'} cards={knownCards} /></strong></summary>
     {change.before ? <div className="tournament-compare">
@@ -73,7 +77,7 @@ function BotVersions({ revision }: { revision: BotRevision }) {
       <div><h3>{name}</h3>{archetype && archetype !== name && <small>{archetype}</small>}</div>
       <p>{versionLabel}<strong>{revision.ruleset.version}</strong></p>
     </header>
-    {revision.previous_version !== null && CATEGORIES.map(([key, label]) => {
+    {revision.previous_version !== null && CATEGORIES.filter(([key]) => revision.delta[key]).map(([key, label]) => {
       const changes = visibleChanges(revision.delta[key]) as Change[];
       return <section key={key} className="tournament-revision">
         <h4>{label}</h4>
@@ -88,21 +92,38 @@ function BotVersions({ revision }: { revision: BotRevision }) {
 
 export function Tournament() {
   const query = useQuery({ queryKey: ['solving-mtg-tournament'], queryFn: ({ signal }) => loadTournament(signal), retry: false });
+  const data = query.data;
+  const rounds = data?.open_ended ? [...data.rounds].reverse() : data?.rounds;
   return <div className="archive-tournament">
     <header className="archive-toolbar"><ViewNav current="tournament" /></header>
     <main className="tournament-main">
-      <h1>Torneo de rulesets</h1>
+      <h1>{data?.name ?? 'Torneo de rulesets'}</h1>
       {query.isPending && <p role="status">Cargando las rondas…</p>}
       {query.isError && <div role="alert"><p>{query.error.message}</p>
         <button type="button" onClick={() => void query.refetch()}>Reintentar</button></div>}
-      {query.data && <CorePolicy policy={query.data.base_policy} />}
-      {query.data?.rounds.length === 0 && <p>Todavía no hay rondas cerradas.</p>}
-      {query.data?.rounds.map((round) => <section key={round.round} className="tournament-round"
-        aria-label={round.stage === 'final' ? 'Ronda final' : `Ronda de prueba ${round.round}`}>
-        <header><h2>{round.stage === 'final' ? 'Ronda final' : `Ronda de prueba ${round.round}`}</h2></header>
-        <div className="tournament-scores">{round.confrontations.map((result) => <ConfrontationScore key={result.bots.join('/')} result={result} />)}</div>
-        <div className="tournament-versions">{round.bots.map((revision) => <BotVersions key={revision.bot} revision={revision} />)}</div>
-      </section>)}
+      {data?.open_ended && <section className="tournament-round" aria-label="Estado de la liga">
+        <header className="tournament-league-header">
+          <p>{data.next_round ? `Ronda actual ${data.next_round}` : 'Liga cerrada'}</p>
+          <button type="button" onClick={() => void query.refetch()} disabled={query.isFetching}>Actualizar</button>
+        </header>
+        {data.standings_round && data.standings?.length ? <table className="tournament-standings">
+          <caption>Clasificación · Ronda {data.standings_round}</caption>
+          <thead><tr><th scope="col">Puesto</th><th scope="col">Bot</th><th scope="col">Cruces ganados</th></tr></thead>
+          <tbody>{data.standings.map((row) => <tr key={row.bot_id}>
+            <td>{row.position}</td><th scope="row">{botName(row.bot_id)}</th><td>{row.wins}</td>
+          </tr>)}</tbody>
+        </table> : null}
+      </section>}
+      {data && <CorePolicy policy={data.base_policy} />}
+      {rounds?.length === 0 && <p>Todavía no hay rondas cerradas.</p>}
+      {rounds?.map((round) => {
+        const label = round.stage === 'final' ? 'Ronda final' : `${data?.open_ended ? 'Ronda' : 'Ronda de prueba'} ${round.round}`;
+        return <section key={round.round} className="tournament-round" aria-label={label}>
+          <header><h2>{label}</h2></header>
+          <div className="tournament-scores">{round.confrontations.map((result) => <ConfrontationScore key={result.bots.join('/')} result={result} />)}</div>
+          <div className="tournament-versions">{round.bots.map((revision) => <BotVersions key={revision.bot} revision={revision} />)}</div>
+        </section>;
+      })}
     </main>
   </div>;
 }

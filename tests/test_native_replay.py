@@ -103,6 +103,17 @@ class NativeReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "decisiones archivadas"):
             self.page()
 
+    def test_sol_league_ac_005_saved_replay_projects_only_rank_evidence(self):
+        rank = {"rank": 2, "card_group": "dual-lands", "group_position": 1, "next_option_id": "option-1"}
+        self.game["decisions"][0]["preference"] = {**rank, "ignored": "HIDDEN_RANK_FIELD"}
+        package = self.replay.export((3, "snapshot"), ["burn", "uw"], {"id": "r3-c1-m1"}, self.game)
+        with TemporaryDirectory() as directory:
+            package_path = Path(directory) / "rank.playmat-replay.zip"
+            package_path.write_bytes(package)
+            decision = PortableReplay(package_path).evaluator_page(1, 1)["events"][0]["decision"]
+        self.assertEqual(decision["preference"], rank)
+        self.assertNotIn("HIDDEN_RANK_FIELD", json.dumps(decision))
+
     def test_refuses_a_different_result(self):
         self.responses["winner"] = 1
         with self.assertRaisesRegex(ValueError, "resultado archivado"):

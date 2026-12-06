@@ -10,7 +10,17 @@ test('six-round leagues keep addressable final replay frames', () => {
   assert.deepEqual(replaySelection('r6-c1-m1-g1', '?round=6&frame=20'), {
     gameId: 'r6-c1-m1-g1', round: 6, frame: 20,
   });
-  assert.equal(replaySelection('r7-c1-m1-g1', '?round=7'), null);
+});
+
+test('[SOL-LEAGUE-AC-003] replay links handle rounds appended after round six', () => {
+  const link = replayPath({ gameId: 'r7-c1-m1-g1', round: 7, frame: 25 });
+  assert.equal(link, '/replay/r7-c1-m1-g1?round=7&frame=25');
+  assert.deepEqual(replaySelection('r7-c1-m1-g1', link.split('?')[1]), {
+    gameId: 'r7-c1-m1-g1', round: 7, frame: 25,
+  });
+  for (const invalid of ['', '0', '-1', '7e0', '7.0', '9007199254740993']) {
+    assert.equal(replaySelection('r7-c1-m1-g1', `?round=${invalid}`), null);
+  }
 });
 
 test('evaluator links preserve the legacy frame without a seat scope', () => {

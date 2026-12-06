@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from .analytics import _at_seat, _decision, _hand_evidence, _main_deck, _sideboard_changes
 from .league_engine import archived_engine
 from .native_replay import NativeReplay, PortableReplay, _metadata
-from .tournament import MAX_ROUNDS, Tournament, deck_changes
+from .tournament import Tournament, deck_changes, rank_confrontations
 
 
 DEFAULT_PORT = 8766
@@ -47,26 +47,36 @@ def _game_row(archive, bots, match, game):
 
 
 def _version_changes(before, after, field):
-    def keyed(items):
+    def keyed(ruleset):
+        if field == "card_groups":
+            return {identity: {"id": identity, "cards": cards}
+                    for identity, cards in ruleset.get(field, {}).items()}
         counts = {}
         result = {}
-        for item in items:
+        for item in ruleset.get(field, []):
             identity = item.get("id") or item["archetype"]
             occurrence = counts.get(identity, 0)
             counts[identity] = occurrence + 1
             result[identity, occurrence] = item
         return result
 
-    old = keyed((before or after).get(field, []))
-    new = keyed(after.get(field, []))
+    old = keyed(before or after)
+    new = keyed(after)
     common = old.keys() & new.keys()
     return {
         "added": [item for key, item in new.items() if key not in old],
         "removed": [item for key, item in old.items() if key not in new],
         "changed": [{"before": old[key], "after": item} for key, item in new.items()
                     if key in common and old[key] != item],
-        "reordered": [key for key in old if key in common] != [key for key in new if key in common],
+        "reordered": field != "card_groups" and [key for key in old if key in common] != [key for key in new if key in common],
     }
+
+
+def _ruleset_delta(before, after):
+    fields = ["rules", "sideboard", "profiles"]
+    if after.get("card_groups") or (before or {}).get("card_groups"):
+        fields.append("card_groups")
+    return {field: _version_changes(before, after, field) for field in fields}
 
 
 def _confrontation_row(confrontation):
@@ -127,6 +137,10 @@ class _Archive:
                     "engine_version": archive.get("settings", {}).get("engine_version"),
                     "decks": archive.get("settings", {}).get("decks", {}),
                     "confrontations": [_confrontation_row(item) for item in archive["confrontations"] if "score" in item],
+                    "standings": (rank_confrontations({bot for item in archive["confrontations"] for bot in item["bots"]},
+                                                      archive["confrontations"])
+                                  if archive["confrontations"] and all(item.get("score", {}).get("status") == "complete"
+                                                                      for item in archive["confrontations"]) else []),
                     "games": [_game_row(archive, bots, match, game) for bots, match, game in _games(archive)],
                 }
                 cached = self._catalog[number] = (signature, summary)
@@ -143,7 +157,9 @@ class _Archive:
             previous = {}
             previous_decks = {}
             policies = set()
+            latest = None
             for summary in self._round_summaries():
+                latest = summary
                 current = summary["rulesets"]
                 decks = summary["decks"]
                 if summary["base_policy"]:
@@ -152,15 +168,25 @@ class _Archive:
                     "round": summary["round"], "stage": summary["stage"], "confrontations": summary["confrontations"],
                     "engine_version": summary["engine_version"],
                     "bots": [{"bot": bot, "ruleset": ruleset, "previous_version": previous.get(bot, {}).get("version"),
-                              "delta": {field: _version_changes(previous.get(bot), ruleset, field)
-                                        for field in ("rules", "sideboard", "profiles")},
+                              "delta": _ruleset_delta(previous.get(bot), ruleset),
                               **({"deck": decks[bot], "deck_changes": deck_changes(previous_decks.get(bot, decks[bot]),
                                                                                        decks[bot])} if bot in decks else {})}
                              for bot, ruleset in current.items()],
                 })
                 previous.update(current)
                 previous_decks.update(decks)
-            return {"rounds": history, "base_policy": next(iter(policies)) if len(policies) == 1 else None}
+            result = {"rounds": history, "base_policy": next(iter(policies)) if len(policies) == 1 else None}
+            try:
+                config = self.tournament_archive.settings()
+            except FileNotFoundError:
+                config = {}  # Standalone legacy archives do not have metadata.
+            if config.get("open_ended"):
+                result.update(
+                    name=config.get("name"), open_ended=True, finished_after_round=config.get("finished_after_round"),
+                    next_round=self.tournament_archive.next_round_number(),
+                    standings_round=latest["round"] if latest else None, standings=latest["standings"] if latest else [],
+                )
+            return result
 
     def detail(self, number, bot, game_id):
         with self._lock:
@@ -228,8 +254,8 @@ def _detail_params(query, *, pagination=False, require_bot=True):
     allowed = {"round", "id", "bot"} | ({"start", "limit"} if pagination else set())
     if not required <= values.keys() <= allowed or any(len(items) != 1 or not items[0] for items in values.values()):
         raise ValueError("Se requieren round, bot e id." if require_bot else "Se requieren round e id.")
-    if values["round"][0] not in {str(number) for number in range(1, MAX_ROUNDS + 1)}:
-        raise ValueError(f"La ronda debe estar entre 1 y {MAX_ROUNDS}.")
+    if not re.fullmatch(r"[1-9][0-9]{0,17}", values["round"][0]):
+        raise ValueError("La ronda debe ser un número entero positivo.")
     detail = int(values["round"][0]), values.get("bot", [None])[0], values["id"][0]
     if not pagination:
         return detail

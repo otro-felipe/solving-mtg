@@ -9,6 +9,7 @@ import sys
 
 from .analytics import _game_projection, _page, _read_game_page
 from .league_engine import select_engine
+from .league_signals import ACTION_SIGNAL_KINDS, scan_action_signals
 from .league_evidence import RESULT_BYTES, _compact_game_page, read_game_batch
 from .mcp import Server, TOOLS, Tool, serve
 from .mulligan_lab import mulligan_lab
@@ -20,7 +21,7 @@ from .training import read_training
 SESSION_TOOLS = (
     'card_winrate', 'compact_game_history', 'decision_matchup_stats', 'decision_stats', 'rule_stats',
     'find_rule_activations', 'read_game', 'read_frozen_ruleset', 'mulligan_lab', 'report_tournament_feedback',
-    'read_game_batch', 'sample_decision_evidence', 'query_matches',
+    'read_game_batch', 'sample_decision_evidence', 'query_matches', 'action_signals', 'compare_lines', 'read_action_episode',
 )
 AUTHOR_TOOLS = (*SESSION_TOOLS, 'run_manabase_trial')
 TRAINING_EVIDENCE_TOOLS = {'query_matches', 'read_game', 'compact_game_history', 'read_game_batch'}
@@ -29,7 +30,7 @@ PAGE_SIZE = {
     'card_winrate': (10, 25), 'compact_game_history': (12, 25), 'decision_matchup_stats': (10, 25),
     'decision_stats': (10, 25), 'rule_stats': (12, 25), 'find_rule_activations': (10, 25), 'read_game': (3, 8),
     'read_frozen_ruleset': (10, 25),
-    'query_matches': (10, 25),
+    'query_matches': (10, 25), 'action_signals': (3, 6),
 }
 REQUEST_BYTES = 16_384
 
@@ -51,7 +52,20 @@ class SessionScope:
 def _tool(name, *, author_session=False):
     if name == 'read_frozen_ruleset':
         base = Tool(name, 'Read exact rule definitions from your assigned snapshot. Look up a rule_id, or browse with a cursor.',
-                    {'rule_id': {'type': 'string'}, 'cursor': {'type': 'string'}})
+                    {'rule_id': {'type': 'string'}, 'group_name': {'type': 'string'}, 'cursor': {'type': 'string'}})
+    elif name == 'read_action_episode':
+        base = Tool(name, 'Read a bounded list of exact decision IDs from one action episode. '
+                    'Use the witness episode_decision_ids rather than guessing adjacent IDs.',
+                    {'game_id': {'type': 'string'},
+                     'decision_ids': {'type': 'array', 'items': {'type': 'integer', 'minimum': 1},
+                                      'minItems': 1, 'maxItems': 12}}, ('game_id', 'decision_ids'))
+    elif name == 'action_signals':
+        base = Tool(name, 'Find grouped incidents in all available traces for your assigned seat. '
+                    'Open the witness and control episodes with read_game_batch. Counts represent signals, not verdicts.',
+                    {'kind': {'type': 'string', 'enum': list(ACTION_SIGNAL_KINDS)},
+                     'opponent_bot_id': {'type': 'string'}, 'cursor': {'type': 'string'},
+                     'game_id': {'type': 'string'},
+                     'outcome': {'type': 'string', 'enum': ['win', 'loss', 'draw', 'incomplete']}})
     else:
         base = TOOLS[name]
     properties = {key: schema for key, schema in base.properties.items() if key not in FIXED_FIELDS}
@@ -142,6 +156,15 @@ class SessionServer(Server):
                 raise ValueError(f'limit must be an integer from 1 to {maximum}')
         if name == 'read_frozen_ruleset':
             result = self._bounded_page(partial(self._frozen_rules_page, args), limit)
+        elif name == 'read_action_episode':
+            result = self._read_action_episode(args['game_id'], args['decision_ids'])
+        elif name == 'action_signals':
+            result = self._bounded_page(partial(scan_action_signals, self.archive,
+                                               **{key: value for key, value in args.items()
+                                                  if key not in {'round_number', 'limit'}}), limit)
+        elif name == 'compare_lines':
+            self._projected_game(args['game_id'])
+            result = super().call(name, args)
         elif name == 'rule_stats':
             result = self._rule_page(args)
         elif name in {'read_game', 'compact_game_history'}:
@@ -183,10 +206,38 @@ class SessionServer(Server):
                                  'compact_game_history with a lower option_limit when available.')
             limit = max(1, limit // 2)
 
+    def _read_action_episode(self, game_id, identifiers):
+        if (not isinstance(identifiers, list) or not 1 <= len(identifiers) <= 12
+                or any(type(identifier) is not int or identifier < 1 for identifier in identifiers)
+                or len(set(identifiers)) != len(identifiers)):
+            raise ValueError('Use from one to twelve distinct decision IDs from the assigned seat.')
+        game = self._projected_game(game_id)
+        selected = [record for record in game['decisions'] if record['id'] in identifiers]
+        if len(selected) != len(identifiers):
+            raise ValueError('One or more episode decisions were not recorded for this seat.')
+        decisions = []
+        for record in selected:
+            view = record.get('observation', {})
+            options = record.get('options', [])
+            state = {key: view[key] for key in ('own_life', 'opponent_life', 'your_turn', 'source_card',
+                                                   'remaining_mana_cost', 'own_mana_pool', 'choice_context')
+                     if key in view}
+            decisions.append({key: value for key, value in record.items() if key not in {'observation', 'options'}}
+                             | {'observation': state, 'option_count': len(options),
+                                'options': [{key: option[key] for key in ('id', 'type', 'card', 'player',
+                                              'action_kind', 'index', 'value', 'spendable_mana') if key in option}
+                                            for option in options[:8]]})
+        return {**_source_fields(self.archive), 'game': game['game'], 'decisions': decisions}
+
     def _frozen_rules_page(self, args, *, limit):
         ruleset = self.archive['rulesets'][self.scope.bot]
         rules = ruleset.get('rules', [])
         rule_id, cursor = args.get('rule_id'), args.get('cursor')
+        groups = ruleset.get('card_groups', {})
+        if (name := args.get('group_name')) is not None:
+            if not isinstance(name, str) or name not in groups or rule_id is not None or cursor is not None:
+                raise ValueError('Use one known group_name without a rule or cursor')
+            return {'round': self.scope.round_number, 'bot_id': self.scope.bot, 'card_groups': {name: groups[name]}}
         if rule_id is not None:
             if not isinstance(rule_id, str) or not rule_id.strip() or cursor is not None:
                 raise ValueError('Use a nonempty rule_id without a cursor')
@@ -197,7 +248,8 @@ class SessionServer(Server):
         scope = ['frozen_rules', self.scope.round_number, self.scope.bot, snapshot, rules]
         page, next_cursor = _page(rules, limit, cursor, scope)
         return {'round': self.scope.round_number, 'bot_id': self.scope.bot, 'snapshot': snapshot,
-                'total_rules': len(ruleset.get('rules', [])), 'rules': page, 'next_cursor': next_cursor}
+                'total_rules': len(ruleset.get('rules', [])), 'rules': page, 'next_cursor': next_cursor,
+                **({'group_names': list(groups)} if groups else {})}
 
     def _projected_game(self, game_id, *, archive=None):
         if not isinstance(game_id, str) or not game_id:
@@ -213,7 +265,7 @@ class SessionServer(Server):
 
     def _apply_matchup(self, name, tool, args):
         opponent = self.scope.opponent_bot_id
-        if name == 'mulligan_lab':
+        if name in {'mulligan_lab', 'action_signals'}:
             if args.get('opponent_bot_id', opponent) != opponent:
                 raise ValueError('This session only has access to the assigned matchup')
             args['opponent_bot_id'] = opponent

@@ -5,8 +5,9 @@ export function replayPath({ gameId, round, frame = 0 }) {
 
 export function replaySelection(gameId, query) {
   const search = new URLSearchParams(query);
-  const round = Number(search.get('round'));
-  if (!gameId || !Number.isInteger(round) || round < 1 || round > 6) return null;
+  const roundNumber = search.get('round');
+  const round = Number(roundNumber);
+  if (!gameId || !/^[1-9][0-9]*$/.test(roundNumber ?? '') || !Number.isSafeInteger(round)) return null;
   const frame = Number(search.get('frame'));
   return { gameId, round, frame: Number.isSafeInteger(frame) && frame >= 0 ? frame : 0 };
 }

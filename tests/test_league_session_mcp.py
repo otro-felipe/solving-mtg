@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from solving_mtg.league_session_mcp import SessionScope, SessionServer
 from solving_mtg.league_sessions import launch_command
 from solving_mtg.tournament_feedback import list_tournament_feedback
 from test_analytics import round_fixture
@@ -54,12 +55,50 @@ class LeagueSessionMcpTest(TestCase):
         self.assertEqual({tool['name'] for tool in items}, {
             'card_winrate', 'compact_game_history', 'decision_matchup_stats', 'decision_stats', 'rule_stats',
             'find_rule_activations', 'read_game', 'read_frozen_ruleset', 'mulligan_lab', 'report_tournament_feedback',
-            'read_game_batch', 'sample_decision_evidence', 'query_matches',
+            'read_game_batch', 'sample_decision_evidence', 'query_matches', 'action_signals', 'compare_lines', 'read_action_episode',
         })
         for tool in items:
             fields = tool['inputSchema']['properties'].keys()
             self.assertFalse({'round_number', 'bot_id', 'training_id', 'reporter'} & fields)
             self.assertEqual('seed' in fields, tool['name'] == 'sample_decision_evidence')
+
+    def test_sol_ac_103_signals_and_branches_are_scoped_to_the_assigned_seat(self):
+        signals, wrong_rival, branch = self.calls(
+            ('action_signals', {'limit': 2}),
+            ('action_signals', {'opponent_bot_id': 'other'}),
+            ('compare_lines', {'game_id': 'unrelated-game', 'decision_id': 2,
+                               'alternatives': [{'type': 'pass'}]}),
+            opponent='uw',
+        )
+        self.assertEqual(signals['structuredContent']['filters'], {'opponent_bot_id': 'uw'})
+        self.assertTrue(wrong_rival['isError'])
+        self.assertTrue(branch['isError'])
+        episode, = self.calls(('read_action_episode', {'game_id': 'g1', 'decision_ids': [2, 3]}),
+                              opponent='uw')
+        rows = episode['structuredContent']['decisions']
+        self.assertEqual([row['id'] for row in rows], [2, 3])
+        self.assertIn('option_count', rows[0])
+        self.assertNotIn('own_hand', rows[0].get('observation', {}))
+
+    def test_sol_ac_103_judge_can_branch_an_assigned_archived_game(self):
+        class BranchEngine:
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return None
+            def version(self):
+                return 'frozen'
+            def __call__(self, request):
+                return {'status': 'complete', 'winner': 0, 'turns': 5, 'override_applied': 'override' in request}
+
+        server = SessionServer(SessionScope(self.run, 'burn', 1, 'judge:burn:uw', 'uw'))
+        server.archive['settings']['engine_version'] = 'frozen'
+        server.archived_engine_factory = lambda **_: BranchEngine()
+        with patch('solving_mtg.mcp.game_request_from_archive', return_value={}) as request:
+            result = server.call('compare_lines', {'game_id': 'g1', 'decision_id': 2,
+                                                   'alternatives': [{'type': 'pass'}]})
+        self.assertEqual(request.call_args.args[1:], ('g1', 'burn', 2))
+        self.assertTrue(result['alternatives'][0]['applied'])
 
     def test_only_authors_can_request_isolated_mana_trials(self):
         process = self.connection([{'method': 'tools/list'}], reporter='author:burn')

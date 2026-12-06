@@ -82,3 +82,32 @@ python3 -m solving_mtg --run "$run" upload-tournament --publish-strategy
 ```
 
 Verifica el torneo en el índice público, la única ronda final, el ganador, los cambios por versión y las tasas de carta junto a sus denominadores. En el detalle, abre el historial paginado y reproduce un juego de cada ronda. Prueba los enlaces de los bots con la versión exacta de la final e incluye el enlace al torneo y los retos habilitados.
+
+## Liga local abierta
+
+Para seguir iterando con los mismos ocho bots, inicializa una corrida separada con
+`init --open-ended --empty --name "Pioneer · Liga iterativa" --matches 25`.
+Registra los decks y publica las ocho versiones de referencia en R1. El visor
+local sigue las rondas cerradas y mantiene disponible el replay de cada juego.
+`finish` cierra el torneo cuando el operador decida terminar.
+
+Antes de cada siguiente ronda, usa el coordinador con el piloto que quieras
+evaluar primero.
+
+```sh
+python3 -m solving_mtg.league_iteration --run runs/pioneer-iterativa \
+  --lead mono-black-control --seed 4112602 --matches 24
+```
+
+Los jueces detectan desperdicios claros a partir de un BO3 ganado y uno perdido
+por cruce, más señales de todos los juegos. Abren cada episodio desde el asiento
+asignado y entregan un hallazgo reproducible con una alternativa ofrecida. La
+revisión de herramientas queda en `judges/rN/tool-feedback-NN.json`. El autor
+corrige todos los hallazgos tácticos confirmados. La misma posición comprueba
+cada corrección antes de ensayar los cambios estratégicos opcionales.
+
+El coordinador ensaya al piloto elegido antes de abrir los encargos de los
+otros siete. Una candidata sin respaldo deja pendiente la ronda para que el
+autor pueda iterar con otro intento. Usa `--review-attempt` para renovar una
+asignación y `--author-attempt` para enviar una nueva propuesta. Añade
+`--start` cuando quieras ejecutar esa única ronda después de las verificaciones.

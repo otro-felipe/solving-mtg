@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 
+from .league_repairs import collect_strategy_findings, validate_repairs
 from .league_session_mcp import AUTHOR_TOOLS, SESSION_TOOLS, SessionScope
 
 
@@ -28,7 +29,7 @@ def compact_json(value):
 
 def author_prompt(bot, roster, deck, round_number, *, prior=None, feedback=None, coaching=None, cost_decisions=False,
                   cost_reductions=False, mana_affordability=False, priority_actions=False, ordered_choices=False,
-                  battlefield_power=False):
+                  battlefield_power=False, card_groups=False, findings=()):
     opponents = [entry for entry in roster if entry != bot]
     companion = deck.get('companion')
     companion_plan = (f'Compañero declarado: {companion}. Queda en el sideboard y se presenta como acción especial '
@@ -92,6 +93,27 @@ Usa `attacking:true` junto con `defender:{type:"player",player:"self"}` en un Ca
         costs_dsl += """
 `when.battlefield_power` suma la fuerza efectiva no negativa de los permanentes visibles que coincidan con `filter`. Usa límites `at_least`, `at_most` o `at_least_life_of:"self"` para compararla con vidas. Ejemplo: `{filter:{type:"Creature",controller:"opponent",attacking:true,defender:{type:"player",player:"self"}},at_least_life_of:"self"}`. Evalúa aparte bloqueadores, evasión y lo que ya apunta al atacante. Usa `stack_empty:true` si la regla debe actuar solo con la pila vacía.
 """
+    if card_groups:
+        costs_dsl += """
+Agrupa cartas funcionalmente equivalentes con card_groups, un mapa nombre → lista ordenada de nombres. Usa card_group en selectores de opciones, objetivos y filtros públicos de mesa; pick:"group_order" desempata por orden dentro del grupo. En then.rank usa una lista ordenada de {when, option}: la primera condición con candidato elegible tiene precedencia. Puedes elegir una fastland que entra enderezada y habilita la jugada, una shockland cuando necesitas su color ahora y una tierra que no cuesta vidas cuando basta para pagar. Da prioridad a conservar una línea de pago completa.
+En control, decide qué compromiso público estás esperando y cuál es la última ventana segura. Prueba tres controles: rival compromete ataque o animación, amenaza urgente que exige actuar y compromiso que nunca llega. Prioriza el acelerador antes del uso de su maná. Espera la resolución de una animación para apuntar a la criatura. Compara el maná abierto rival y sus objetivos con el riesgo de esperar. Conserva fuentes de interacción hasta la ventana elegida.
+"""
+    if findings:
+        handoff += (' Incluye finding_repairs con exactamente una entrada por hallazgo confirmado: '
+                    '{finding_id,decision_id,expected}. Usa un decision_id accionable del episodio y un '
+                    'selector inequívoco de la alternativa que la candidata deberá elegir en ese mismo estado. '
+                    'Repara cada caso obligatorio; conserva las mejoras estratégicas opcionales aparte. '
+                    'Pon los cambios mínimos de corrección en repair_ruleset_changes con el mismo formato que ruleset_changes. '
+                    'Usa ruleset_changes para cambios opcionales que se aplican encima de la reparación. '
+                    'Corrige el momento inicial de la acción cuando el fallo posterior ya es inevitable.')
+    if prior is not None:
+        evidence_tools += (' Empieza por los hallazgos obligatorios y cubre cada familia de reglas afectada. '
+                           'Agrupa activaciones por regla y respaldo con rule_stats y find_rule_activations. '
+                           'Usa action_signals para buscar desperdicios en victorias y derrotas. '
+                           'Abre cada read_action_episode con los decision IDs del dossier. '
+                           'Verifica un caso donde la regla se debe activar, otro donde debe ceder y '
+                           'uno donde la alternativa deja de estar ofrecida. Prueba los vetos contra el respaldo. '
+                           'Anota qué costo, ventana o supuesto causó la decisión y conserva los buenos usos.')
     if prior is None:
         strategy_scope = ('Concreta prioridades y excepciones para mulligan y bottom en play/draw, secuencia de tierras/maná, '
                           'curva, ventanas de interacción, ataques, bloqueos, triggers y conversiones de victoria. '
@@ -119,6 +141,7 @@ Tu lista registrada: {compact_json(deck)}
 Reglas aprobadas anteriores: {compact_json(prior) if prior else 'Primera propuesta'}
 Feedback del juez y ensayos que puedes usar: {compact_json(feedback) if feedback else 'Sin revisión previa'}
 {coaching_context}
+Hallazgos confirmados que debes reparar: {compact_json(findings)}
 {evidence_tools}
 
 {strategy_scope} Una regla situacional útil puede mencionar una carta legal que hoy no juegas. Usa IDs semánticos estables, títulos breves y explicaciones verificables en español. Revisa si la regla que juega una carta explica el resultado que observaste. Si una opción no es inequívoca, especifica pick first. No inventes campos.
@@ -167,7 +190,7 @@ def normalize_decision_values(ruleset):
 def _expand_ruleset_changes(prior, changes, round_number):
     if prior is None:
         raise ValueError('ruleset changes require a frozen prior strategy')
-    if not isinstance(changes, dict) or changes.keys() - {'upsert_rules', 'remove_rules', 'profiles', 'sideboard'}:
+    if not isinstance(changes, dict) or changes.keys() - {'upsert_rules', 'remove_rules', 'profiles', 'sideboard', 'card_groups'}:
         raise ValueError('unexpected fields in ruleset_changes')
     upserts, removed = changes.get('upsert_rules', []), changes.get('remove_rules', [])
     if not isinstance(upserts, list) or not all(
@@ -191,6 +214,12 @@ def _expand_ruleset_changes(prior, changes, round_number):
             if not isinstance(changes[field], list):
                 raise ValueError(f'{field} must be an array')
             value[field] = changes[field]
+    if 'card_groups' in changes:
+        groups = changes['card_groups']
+        if not isinstance(groups, dict) or any(not isinstance(cards, list) or not cards
+                or any(not isinstance(card, str) or not card.strip() for card in cards) for cards in groups.values()):
+            raise ValueError('card_groups must map names to nonempty ordered card lists')
+        value['card_groups'] = groups
     return value
 
 
@@ -211,7 +240,7 @@ def decode_proposal(text, bot, round_number, *, prior=None):
     return normalize_decision_values(value)
 
 
-def launch_command(binary, output, model='gpt-6.2-sol', effort='medium', *, scope=None):
+def launch_command(binary, output, model='gpt-6.2-sol', effort='high', *, scope=None):
     command = [binary, 'exec', '--strict-config', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
                '--sandbox', 'read-only', '--disable', 'shell_tool', '--disable', 'apps',
                '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '-c', 'web_search="disabled"',
@@ -232,7 +261,7 @@ def write_private(path, contents):
         file.write(contents)
 
 
-def run_session(directory, prompt, *, binary='codex', model='gpt-6.2-sol', effort='medium', timeout=720,
+def run_session(directory, prompt, *, binary='codex', model='gpt-6.2-sol', effort='high', timeout=720,
                 attachments=None, scope=None):
     directory = directory.resolve()
     directory.mkdir(mode=0o700, parents=True)
@@ -317,7 +346,7 @@ def coaching_feedback(run, bot, round_number):
 
 def initial_author(run, bot, roster, round_number, attempt, previous=None, judge_attempt=1,
                    cost_decisions=False, matchup_feedback=False, cost_reductions=False, mana_affordability=False,
-                   priority_actions=False, ordered_choices=False, battlefield_power=False):
+                   priority_actions=False, ordered_choices=False, battlefield_power=False, card_groups=False):
     if previous:
         deck = previous['settings']['decks'][bot]
         prior = previous['rulesets'][bot]
@@ -329,18 +358,29 @@ def initial_author(run, bot, roster, round_number, attempt, previous=None, judge
     else:
         deck = json.loads((run / 'decks' / f'{bot}.json').read_text())
         prior = feedback = None
+    findings = collect_strategy_findings(run, round_number - 1, bot, judge_attempt) if previous else []
     output = run_session(run / 'authors' / f'r{round_number}' / bot / f'attempt-{attempt:02}',
                          author_prompt(bot, roster, deck, round_number, prior=prior, feedback=feedback,
                                        coaching=coaching_feedback(run, bot, round_number) if previous else None,
                                        cost_decisions=cost_decisions, cost_reductions=cost_reductions,
                                        mana_affordability=mana_affordability, priority_actions=priority_actions,
-                                       ordered_choices=ordered_choices, battlefield_power=battlefield_power),
+                                       ordered_choices=ordered_choices, battlefield_power=battlefield_power,
+                                       card_groups=card_groups, findings=findings),
                          scope=SessionScope(run, bot, round_number - 1, f'author:{bot}') if previous else None)
     reply = output.read_text()
-    value = decode_proposal(reply, bot, round_number, prior=prior)
+    envelope = decode_object(reply)
+    repair_rules = None
+    if findings:
+        envelope['verified_repair_inputs'] = validate_repairs(findings, envelope.get('finding_repairs', []))
+        if 'repair_ruleset_changes' not in envelope or 'ruleset_changes' not in envelope:
+            raise ValueError('Provide separate repair_ruleset_changes and ruleset_changes deltas')
+        repair_rules = _expand_ruleset_changes(prior, envelope['repair_ruleset_changes'], round_number)
+        envelope['repair_ruleset'] = repair_rules
+    if not findings and 'finding_repairs' in envelope:
+        validate_repairs((), envelope['finding_repairs'])
+    value = decode_proposal(reply, bot, round_number, prior=repair_rules or prior)
     write_private(output.with_name('ruleset.json'), json.dumps(value, ensure_ascii=False, indent=2) + '\n')
     if previous:
-        envelope = decode_object(reply)
         envelope['ruleset'] = value
         write_private(output.with_name('proposal.json'), json.dumps(envelope, ensure_ascii=False, indent=2) + '\n')
     return len(value['rules'])
@@ -362,6 +402,7 @@ def main():
                         help='Include ordered selections, card names and unaffordable Ward in the strategy brief')
     parser.add_argument('--battlefield-power', action='store_true',
                         help='Include the DSL condition for total filtered battlefield power')
+    parser.add_argument('--card-groups', action='store_true', help='Include card groups and conditional option ranking')
     parser.add_argument('--workers', type=int, choices=range(1, 9), default=4)
     parser.add_argument('--bot', action='append')
     args = parser.parse_args()
@@ -383,7 +424,7 @@ def main():
                                 matchup_feedback=args.matchup_feedback, cost_reductions=args.cost_reductions,
                                 mana_affordability=args.mana_affordability,
                                 priority_actions=args.priority_actions, ordered_choices=args.ordered_choices,
-                                battlefield_power=args.battlefield_power): bot for bot in bots}
+                                battlefield_power=args.battlefield_power, card_groups=args.card_groups): bot for bot in bots}
         for job in as_completed(jobs):
             try:
                 print(compact_json({'bot': jobs[job], 'rules': job.result()}), flush=True)

@@ -302,6 +302,11 @@
 }
 
 .tournament-round h2 { font-size: 1.45rem; }
+.tournament-league-header { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; }
+.tournament-league-header button { cursor: pointer; }
+.tournament-standings { border-collapse: collapse; width: 100%; }
+.tournament-standings caption { font-weight: 700; text-align: left; }
+.tournament-standings :is(th, td) { border-bottom: 1px solid var(--ink-faint); padding: 0.45rem 0.6rem; text-align: left; }
 .tournament-scores { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .tournament-score {
   background: var(--mat-800);
